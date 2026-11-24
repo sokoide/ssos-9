@@ -158,10 +158,10 @@ make release-test-host
 2. **XEiJ統合**。通常のXEiJを終了し、Human68kが `A:\>` まで起動できるiniを用意します。MC68000・12 MiB以上、書き込み可能なHuman68k形式SCSI HDDと `A:\TEST`、macOSのアクセシビリティ権限が必要です。次の実行で接続媒体を複製し、専用HFSとプローブを準備して起動、全26ケースを実行し、試験用XEiJを停止します。
 
    ```sh
-   export SSOS9_XEIJ_JAR=/absolute/path/XEiJ.jar
-   export SSOS9_XEIJ_CGROM=/absolute/path/CGROM.dat
-   make release-test-xeij XEIJ_RELEASE_SOURCE_INI="$HOME/XEiJ.ini"
+   make release-test-xeij
    ```
+
+   既定の入力は `~/XEiJ.ini` です。ini の `cgrom=` から ROM の絶対パスを読み、ROM が `BIOS/` にある構成では隣の `XEiJ/XEiJ.jar` を使います。別の配置では `SSOS9_XEIJ_JAR`、`SSOS9_XEIJ_CGROM` に絶対パスを指定できます。別の ini は `XEIJ_RELEASE_SOURCE_INI` で指定します。
 
    `build/xeij/results/` の `result.json` で全26件が `pass`、a2でH1のMFP比較が有効かつ5回復元、ini・元媒体の前後ハッシュが一致することを確認します。複製Profileと起動ログは `build/xeij/profiles/` に残ります。C2右下セルは、保存された複製iniを同じJARで開き、目視結果を記録します。[C2の目視手順](docs/acceptance-test-plan.md#42-c2右下セルの目視-g3)
 3. **MPX68K統合**。MonitorSocket対応版を起動し、Human68kのFD0コピーから `A:\>` を表示します。FD1は空にし、端末にアクセシビリティと画面収録を許可します。`mtools`、Swift/Vision、`fsck.fat` が必要です。ターゲットが使い捨てのFD1画像を作り、挿入・試験・取り外しを行います。

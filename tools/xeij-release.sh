@@ -8,16 +8,29 @@ if (( $# < 2 )); then
 fi
 source_ini=$1
 shift
-for artifact in "${SSOS9_XEIJ_JAR:-}" "${SSOS9_XEIJ_CGROM:-}"; do
-    if [[ "$artifact" != /* || ! -f "$artifact" ]]; then
-        print -u2 'Set SSOS9_XEIJ_JAR and SSOS9_XEIJ_CGROM to absolute file paths.'
-        exit 3
-    fi
-done
+[[ -r "$source_ini" && -f "$source_ini" ]] || {
+    print -u2 -- "Cannot read the source XEiJ ini: $source_ini"
+    exit 3
+}
+if [[ -z ${SSOS9_XEIJ_CGROM:-} ]]; then
+    SSOS9_XEIJ_CGROM=$(awk '/^cgrom=/ { value = substr($0, 7) } END { sub(/\r$/, "", value); print value }' "$source_ini") || exit 3
+fi
+if [[ "$SSOS9_XEIJ_CGROM" != /* || ! -f "$SSOS9_XEIJ_CGROM" ]]; then
+    print -u2 -- "Set SSOS9_XEIJ_CGROM or cgrom= in $source_ini to the absolute ROM file path."
+    exit 3
+fi
+if [[ -z ${SSOS9_XEIJ_JAR:-} ]]; then
+    SSOS9_XEIJ_JAR="${SSOS9_XEIJ_CGROM:h:h}/XEiJ/XEiJ.jar"
+fi
+if [[ "$SSOS9_XEIJ_JAR" != /* || ! -f "$SSOS9_XEIJ_JAR" ]]; then
+    print -u2 -- "XEiJ JAR unavailable at $SSOS9_XEIJ_JAR. Set SSOS9_XEIJ_JAR to the absolute JAR path."
+    exit 3
+fi
 [[ ${SSOS9_XEIJ_JAR:t} == XEiJ.jar ]] || {
     print -u2 'The XEiJ process detector requires the JAR filename XEiJ.jar.'
     exit 3
 }
+export SSOS9_XEIJ_JAR SSOS9_XEIJ_CGROM
 
 mkdir -p build/xeij/profiles || exit 3
 profile_root=$(mktemp -d "${PWD:A}/build/xeij/profiles/release.XXXXXXXX") || exit 3
@@ -49,10 +62,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 xeij_start || environment_fail 'could not start disposable XEiJ'
-deadline=$(( SECONDS + 45 ))
-until screen_line "$(screen)" 'A:\>'; do
-    (( SECONDS < deadline )) ||
-        environment_fail 'disposable XEiJ did not reach the Human68k A: prompt'
-    sleep 1
-done
+# wait_line takes an extended regular expression. Match a literal backslash.
+if ! SSOS9_XEIJ_SCREEN_LOG="$profile_root/run/boot.screen.txt" wait_line 'A:\\>' 45; then
+    environment_fail "disposable XEiJ did not reach the Human68k A: prompt (see $profile_root/run/boot.screen.txt)"
+fi
 python3 tools/xeij-suite.py --require-profile --mfp-check "$@"
