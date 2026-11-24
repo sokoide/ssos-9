@@ -30,7 +30,7 @@
 # (tests/target/build/console.xdf is copied, never modified) and mounted in
 # drive 1 for the whole run. Evidence PNGs with their OCR text land in
 # build/mpx68k-h2/results-<timestamp>/. Gates:
-#   G1  Human68k A: prompt visible; keywitch -r
+#   G1  Human68k A: prompt visible; optionally reset keywitch
 #   G2  PAUSE / MOUNTFDD 1 <image> / RESUME over the monitor socket
 #   G3  dir c: lists CONSOLE.S9M, EDIT.S9M, SS9CON.X
 #   G4  c:ss9con.x boots SSOS-9 (banner; G5 checks command input)
@@ -364,8 +364,10 @@ print '== H2 G1: Human68k prompt =='
 wait_screen '^[aAАа]:.{0,3}>[[:space:]]*$' 30 01-prompt ||
     gate_fail G1 'Human68k A: prompt not found' "$s"
 gate_pass G1 'Human68k A: prompt visible'
-type_cmd 'keywitch -r'
-sleep 1
+if [[ ${SSOS9_KEYWITCH_RESET:-0} == 1 ]]; then
+    type_cmd 'keywitch -r'
+    sleep 1
+fi
 
 print '== H2 G2: mount dedicated image in drive 1 =='
 mount_floppy || environment_fail 'monitor socket command failed'

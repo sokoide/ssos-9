@@ -6,7 +6,7 @@
 # ~/XEiJ.ini), copies the text screen with Option-Shift-C, and reads it back
 # through pbpaste. Checks, in order:
 #   T1  Human68k prompt (A:\>) is visible
-#   T2  `keywitch -r` then `f:ssos9` boots the SSOS-9 standalone CLI
+#   T2  `f:ssos9` boots the SSOS-9 standalone CLI
 #   T3  `mem` prints arena statistics
 #   T4  `exit` returns to Human68k
 #   T5  `dir a:` works after SSOS-9 returns (integration-plan case A1)
@@ -15,7 +15,7 @@
 # - The control pipe FIFO is at ${TMPDIR}/XEiJControl (java.io.tmpdir), not
 #   /tmp as the XEiJ docs say (that path is for WSL).
 # - The guest may run a keyswitch remap driver (keywitch) that turns the
-#   X68000 `:` into `'`; the script resets it with `keywitch -r` first.
+#   X68000 `:` into `'`; set SSOS9_KEYWITCH_RESET=1 to reset it first.
 # - `typekey` presses all keys then releases all, which garbles multi-key
 #   commands, so the script sends one key per command.
 # - Requires: accessibility/keystroke permission for the calling terminal,
@@ -89,8 +89,10 @@ s1=$(screen)
 check "T1 Human68k prompt" "$s1" 'A:\\>'
 
 echo "== T2 launch f:ssos9 =="
-type_cmd "keywitch -r"
-sleep 1
+if [[ ${SSOS9_KEYWITCH_RESET:-0} == 1 ]]; then
+    type_cmd "keywitch -r"
+    sleep 1
+fi
 type_cmd "f:ssos9"
 sleep 3
 s2=$(screen)

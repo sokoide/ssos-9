@@ -161,6 +161,12 @@ type_cmd() {
     type_text "$1"
     key return
 }
+reset_keywitch() {
+    if [[ ${SSOS9_KEYWITCH_RESET:-0} == 1 ]]; then
+        type_cmd 'keywitch -r'
+        sleep 1
+    fi
+}
 
 type_checked_cmd() {
     local command=$1 echo_line deadline
@@ -327,8 +333,7 @@ human68k_mfp_snapshot() {
 run_a2() {
     snap
     require 'initial prompt' "$s" 'A:\>'
-    type_cmd 'keywitch -r'
-    sleep 1
+    reset_keywitch
 
     local before=''
     if [[ ${SSOS9_XEIJ_MFP_CHECK:-0} == 1 ]]; then
@@ -432,8 +437,7 @@ run_a3() {
 run_b1() {
     snap
     require 'b1 initial prompt' "$s" 'A:\>'
-    type_cmd 'keywitch -r'
-    sleep 1
+    reset_keywitch
     type_cmd 'cls'
     type_cmd 'f:ssos9'
     sleep 3
@@ -477,8 +481,7 @@ run_b1() {
 }
 
 boot_ssos() { # from the Human68k prompt; banner screen in $s
-    type_cmd 'keywitch -r'
-    sleep 1
+    reset_keywitch
     type_cmd 'cls'
     type_cmd 'f:ssos9'
     wait_screen 'SSOS-9: minimal X68000 CLI' 30 || return 1
@@ -498,14 +501,12 @@ guest_reset() { # reboot the guest through the control pipe and wait for the
     wait_screen 'HIOCS' 30 || fail 'guest did not start rebooting' "$s"
     wait_screen 'A:\>' 150 || fail 'Human68k did not come back' "$s"
     sleep 2 # AUTOEXPORT tools can still print just after the prompt
-    type_cmd 'keywitch -r'
-    sleep 1
+    reset_keywitch
 }
-h68_prep() { # from A:\>: reset keywitch, ensure A:\TEST exists, leave a
+h68_prep() { # from A:\>: optionally reset keywitch, ensure A:\TEST exists, leave a
     # fresh dir listing of A:\TEST in $s (create the directory if needed)
     key return # flush any pending unentered line from earlier activity
-    type_cmd 'keywitch -r'
-    sleep 1
+    reset_keywitch
     # Relative paths (dir/mkdir test) keep backslashes out of the typed
     # stream: the held yen key can double under auto-repeat races.
     type_cmd 'cls'
@@ -698,8 +699,7 @@ run_d1() {
     snap
     require 'd1 initial prompt' "$s" 'A:\>'
     key return # flush any pending unentered line from earlier activity
-    type_cmd 'keywitch -r'
-    sleep 1
+    reset_keywitch
 
     # Fixture: a unique file copied into A:\TEST by Human68k itself. The name
     # is uppercase because SSOS-9's path lookup compares the uppercased 8.3
@@ -781,8 +781,7 @@ run_d1() {
     wait_screen 'HIOCS' 30 || fail 'd1: guest did not start rebooting' "$s"
     wait_screen 'A:\>' 150 || fail 'd1: Human68k did not come back' "$s"
     sleep 3
-    type_cmd 'keywitch -r'
-    sleep 1
+    reset_keywitch
     type_cmd 'cls'
     type_cmd 'cd test'
     type_cmd 'dir'

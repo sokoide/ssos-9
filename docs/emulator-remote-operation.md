@@ -58,7 +58,7 @@ T3 `mem` の arena 統計 → T4 `exit` で Human68k 復帰 (`SSOS-9 terminated.
 実測で判明した追加制約:
 
 - **ゲストの keywitch ドライバがキーをリマップする** (X68000 `:` が `'` に化ける)。
-  テスト前にゲストで `keywitch -r` を実行してリセットする。
+  当時はテスト前に `keywitch -r` でリセットした。現在は既定で実行せず、ドライバを有効にした環境では `SSOS9_KEYWITCH_RESET=1` を指定する。
 - **`typekey` に複数キー名を渡すと壊れる** (実装は全キー press → 全キー release のため
   make/break が干渉する)。**1 キー 1 コマンド**で送り、0.1 秒程度間隔を空ける。
 - `typekey` のキー名は X68000 スキャン名 (`colon` `semicolon` `return` `minus` `space`
@@ -96,7 +96,7 @@ Codexのサンドボックス内では `pgrep` が sysmon 接続エラーとな�
 実測時はXEiJが起動済みで `pastepipe=on`、FIFOは `${TMPDIR%/}/XEiJControl`、
 `~/tmp` はゲストの F: に接続されていた。Ghosttyには System Events の
 オートメーションと「デバイスの制御とデータへのアクセス」が許可されていた。
-スクリプトはHuman68kの `A:\>` から実行し、`keywitch -r`、`f:ssos9`、
+スクリプトはHuman68kの `A:\>` から実行し、`f:ssos9`、
 `mem`、`exit`、`dir a:` を順に送る。画面取得はXEiJを前面にして
 Option-Shift-Cを送り、`pbpaste` から読む。A1の判定はAドライブの一覧に
 `<dir>` が表示されることを前提とする。クリップボードと前面アプリは変化する。
@@ -197,7 +197,7 @@ pastepipe に相当する外部操作経路を持つ。ビルドは `README.scot
   `MOUNTFDD <drive 0-1> <絶対パス>` と `EJECTFDD <drive>` は `PAUSE` 後に実行する。
   **キー注入とリセットのコマンドはない**。
 - **キー注入**: `osascript keystroke` (System Events、unix id で前面化)。
-  ゲストで先に `keywitch -r` を実行しないと `:` が化ける。`USKeyboardLayout=true` 推奨。
+  keywitchを有効にした環境では `SSOS9_KEYWITCH_RESET=1` でリセットする。`USKeyboardLayout=true` 推奨。
 - **画面**: `screencapture -x -R"X,Y,W,H"`。ウィンドウ座標は System Events の
   position/size から取得。テキストとして読めないため判定は人間の目視または画像解析。
 - **設定**: 未署名のためサンドボックスなし。prefs は

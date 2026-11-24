@@ -140,6 +140,8 @@ the build alone does not establish emulator input or display behavior.
 `background.xdf` contains `BG.S9M`, a 60-record background output test. Load
 it from drive 1, start `run background&`, switch windows during its output,
 and return to inspect the originating window.
+XEiJとMPX68Kのテストでは、既定では `keywitch -r` を実行しない。ゲストでkeywitchを有効にした場合は、例えば `SSOS9_KEYWITCH_RESET=1 make test-mpx68k-h2` のように指定するとHuman68kプロンプトでリセットする。XEiJの統合テストとスモークテストでも同じ環境変数を使う。
+
 ### MPX68K FD1 smoke test (H2, 2026-11-18)
 
 XEiJではフロッピー画像の実行中差し替えを安定して自動化できないため、H2は
@@ -147,7 +149,7 @@ MPX68Kで確認する。`tests/target/build/console.xdf` は変更せず、専�
 `/private/tmp/ssos9-mpx-h2/console.xdf` をDrive 1へ挿入した。MPX68KではFD1が
 Human68kの `C:` として見える。手順は次のとおり。
 
-1. MPX68Kを起動し、`keywitch -r` を実行する。これをしないと `:` を入力できない。
+1. MPX68Kを起動する。当時は keywitch が有効だったため `keywitch -r` を実行した。
 2. FDDメニューからDrive 1へ専用 `console.xdf` を挿入し、`dir c:` で
    `CONSOLE.S9M` と `SS9CON.X` を確認する。
 3. `C:\SS9CON.X` からSSOS-9を起動し、`load 1 console.s9m` が

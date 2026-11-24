@@ -32,7 +32,7 @@ T1〜T5、6判定 PASS 済み) を土台にする。実行環境と制約は
 
 - 自動化ループ (実証済み): 制御パイプ `${TMPDIR}/XEiJControl` に
   `typekey <key>` を **1 キー 1 コマンド・0.1 秒間隔**で送る。ゲストの keywitch
-  ドライバのリマップを冒頭 `keywitch -r` で解除。画面は Option-Shift-C
+  ドライバを有効にした環境では `SSOS9_KEYWITCH_RESET=1` でリマップを解除する。画面は Option-Shift-C
   (osascript keystroke、要アクセシビリティ権限) → `pbpaste`。
   `typekey yen` はゲストに何も届かないため `\` は `presskey yen` → 0.15 秒保持 →
   `releasekey yen` で送る (0.5 秒以上保持するとリピートで複数文字になる)。
