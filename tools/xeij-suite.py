@@ -122,6 +122,10 @@ def main():
         "originals_before": originals,
         "media_before": media,
         "runner": {path.name: checksum(path) for path in sorted(runner_dir.iterdir())},
+        "timing": {
+            "ordinary_key_interval_seconds": os.environ.get("SSOS9_XEIJ_KEY_INTERVAL", "0.1"),
+            "screen_first_check_delay_seconds": os.environ.get("SSOS9_XEIJ_COPY_DELAY") or "0",
+        },
         "cases": [{"case": case, "status": "not_run"} for case in args.cases],
     }
     save_report(run_dir, report)

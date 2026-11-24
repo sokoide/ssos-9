@@ -148,14 +148,26 @@ type_text() {
     local c
     local -a keys=()
     for c in ${(s::)1}; do
-        if ! simple_key_name "$c"; then
-            for c in ${(s::)1}; do type_char "$c"; done
-            return
+        if simple_key_name "$c"; then
+            keys+=("$REPLY")
+        else
+            # Flush ordinary keys before a held or shifted key so their
+            # FIFO order and the modifier timing are preserved.
+            if (( ${#keys} )); then
+                transport keys "$PIPE" "${keys[@]}" ||
+                    environment_fail "control input failed while typing: $1"
+                keys=()
+            fi
+            type_char "$c"
+            if [[ -n ${2:-} ]]; then
+                sleep "$2"
+            fi
         fi
-        keys+=("$REPLY")
     done
-    transport keys "$PIPE" "${keys[@]}" ||
-        environment_fail "control input failed while typing: $1"
+    if (( ${#keys} )); then
+        transport keys "$PIPE" "${keys[@]}" ||
+            environment_fail "control input failed while typing: $1"
+    fi
 }
 type_cmd() {
     type_text "$1"
@@ -200,15 +212,21 @@ screen() {
         print -r -- 'SSOS9_SCREEN_COPY_PENDING'
         return 0
     fi
-    # Adaptive clipboard poll (S2): most copies land in well under a second,
-    # so check early (0.4 s) and poll at 0.3 s before falling back to the
-    # slower retry keystrokes below.
-    sleep 0.4
+    # Check immediately: the clipboard may already have changed while
+    # osascript was returning. Retain the marker and bounded retry path.
+    if [[ -n ${SSOS9_XEIJ_COPY_DELAY:-} ]]; then
+        sleep "$SSOS9_XEIJ_COPY_DELAY" || {
+            print -r -- 'SSOS9_SCREEN_COPY_PENDING'
+            return 0
+        }
+    fi
     out=$(transport run 3 pbpaste) || out=$marker
-    local quick=0
-    while [[ ( -z "$out" || "$out" == "$marker" ) && $quick -lt 3 ]]; do
-        sleep 0.3
-        quick=$((quick + 1))
+    local gap
+    # Look for a nearly ready copy first. The gaps still total 0.9 seconds
+    # before resorting to another keystroke.
+    for gap in 0.05 0.1 0.25 0.5; do
+        [[ -z "$out" || "$out" == "$marker" ]] || break
+        sleep "$gap"
         out=$(transport run 3 pbpaste) || out=$marker
     done
     while [[ ( -z "$out" || "$out" == "$marker" ) && $tries -lt 3 ]]; do
@@ -250,14 +268,14 @@ ticks_of() {
     [[ -n $v ]] || fail 'b1: no ticks= on screen' "$1"
     print -- $((16#${v#ticks=}))
 }
-wait_screen() { # wait_screen <pattern> <timeout-seconds>; screen text in $s.
-    # Adaptive cadence (S3): check right away (screen() settles ~0.4 s),
+wait_screen() { # wait_screen <pattern> <timeout-seconds> [-E]; screen in $s.
+    # Adaptive cadence (S3): check right away,
     # then back off 0.5 -> 1 -> 2 s. Most waits match on the first or second
     # capture, so the old fixed 3 s poll dominated the run time.
-    local pat=$1 deadline=$(( SECONDS + $2 )) gap=0.5
+    local pat=$1 deadline=$(( SECONDS + $2 )) gap=0.5 mode=${3:--F}
     while (( SECONDS < deadline )); do
         snap
-        print -r -- "$s" | grep -Fq -- "$pat" && return 0
+        print -r -- "$s" | grep "$mode" -q -- "$pat" && return 0
         sleep $gap
         (( gap < 2 )) && gap=$(( gap * 2 ))
     done
@@ -440,8 +458,10 @@ run_b1() {
     reset_keywitch
     type_cmd 'cls'
     type_cmd 'f:ssos9'
-    sleep 3
-    snap
+    wait_screen 'SSOS-9: minimal X68000 CLI' 30 || fail 'b1 startup timed out' "$s"
+    if ! screen_line "$s" '> '; then
+        wait_line '> ' 15 || fail 'b1 startup prompt missing' "$s"
+    fi
     require 'b1 startup' "$s" 'SSOS-9: minimal X68000 CLI'
 
     # Measure ticks across a wall-clock window. Both samples are taken the
@@ -473,9 +493,7 @@ run_b1() {
         fail 'b1: tick rate out of range' "delta=$delta expected=$expected +/-$tol"
     fi
 
-    type_cmd 'exit'
-    sleep 3
-    snap
+    ssos_exit
     require 'b1 exit' "$s" 'SSOS-9 terminated.'
     print 'PASS b1'
 }
@@ -485,8 +503,9 @@ boot_ssos() { # from the Human68k prompt; banner screen in $s
     type_cmd 'cls'
     type_cmd 'f:ssos9'
     wait_screen 'SSOS-9: minimal X68000 CLI' 30 || return 1
-    wait_screen '> ' 15 || return 1
-    snap
+    if ! screen_line "$s" '> '; then
+        wait_line '> ' 15 || return 1
+    fi
     return 0
 }
 boot_mount() { # boot SSOS-9 and mount the A: volume (SCSI ID 0)
@@ -593,6 +612,16 @@ wait_row() { # wait_row <name> <ext> <timeout>; dir row in $s, any case
 norm_text() { # wrap-insensitive text: drop every space, CR, and LF
     print -r -- "$1" | tr -d ' \r\n\t'
 }
+wait_normalized_text() { # wait for complete output that may wrap across rows
+    local expected=$1 deadline=$(( SECONDS + $2 )) gap=0.5
+    while (( SECONDS < deadline )); do
+        snap
+        [[ "$(norm_text "$s")" == *"$expected"* ]] && return 0
+        sleep $gap
+        (( gap < 2 )) && gap=$(( gap * 2 ))
+    done
+    return 1
+}
 started_pid() { # extract the last "Started ... PID n" number from screen $s
     print -r -- "$1" | grep -o 'Started \(module\|command\) as PID [0-9]*' |
         grep -o '[0-9]*$' | tail -1
@@ -620,12 +649,11 @@ type_editor_lines() { # type_editor_lines <text>; types the lines into the
     # editor in insert mode, one return key per line. Long streams lose
     # their tail when typed at full speed, so pace the characters and let
     # the editor drain every few lines.
-    local line c n=0
+    local line n=0
     for line in ${(f)1}; do
-        for c in ${(s::)line}; do
-            type_char "$c"
-            sleep 0.05
-        done
+        # Keep the editor's 100 ms key interval plus 50 ms drain time
+        # while reusing one Python process per run of ordinary characters.
+        SSOS9_XEIJ_KEY_INTERVAL=0.15 type_text "$line" 0.05
         key return
         sleep 0.3
         if (( (++n % 6) == 0 )); then sleep 1; fi
@@ -818,15 +846,12 @@ run_e3() {
 
     print '== E3 trace shows scheduler events =='
     type_cmd 'trace'
-    sleep 2
-    snap
-    print -r -- "$s" | grep -Eq 'switch task=[0-9]+ other=[0-9]+ value=000000[0-9A-F]{2}' || fail 'e3: no Timer D switch in trace' "$s"
-    print -r -- "$s" | grep -E 'switch task=[0-9]+ other=[0-9]+ value=000000[0-9A-F]{2}'
+    local switch_event='switch task=[0-9]+ other=[0-9]+ value=000000[0-9A-F]{2}'
+    wait_screen "$switch_event" 8 -E || fail 'e3: no Timer D switch in trace' "$s"
+    print -r -- "$s" | grep -E "$switch_event"
     print 'PASS e3: trace has a Timer D switch'
 
-    type_cmd 'exit'
-    sleep 3
-    snap
+    ssos_exit
     require 'e3 exit' "$s" 'SSOS-9 terminated.'
     require 'e3 return' "$s" 'A:\>'
     print 'PASS e3'
@@ -919,10 +944,8 @@ run_b4() {
     require 'b4 initial prompt' "$s" 'A:\>'
     boot_ssos || fail 'b4: ssos9 boot failed'
     type_cmd 'mem'
-    sleep 1
-    snap
-    local base=$(print -r -- "$s" | grep -o 'arena free_bytes=[0-9]* largest_free=[0-9]*' | tail -1)
-    [[ -n $base ]] || fail 'b4: no arena baseline' "$s"
+    wait_arena_after '> mem' 8 || fail 'b4: no arena baseline' "$s"
+    local base=$REPLY_ARENA
     type_cmd 'run counter'
     sleep 2 # foreground: the shell blocks while counter spins
     send_control "presskey ctrl"; sleep 0.2
@@ -946,11 +969,8 @@ run_c1() {
     require 'c1 initial prompt' "$s" 'A:\>'
     boot_ssos || fail 'c1: ssos9 boot failed'
     type_cmd 'help'
-    sleep 2
-    snap
-    local got=$(norm_text "$s")
     local want=$(norm_text "$HELP_EXPECTED")
-    [[ "$got" == *"$want"* ]] || fail 'c1: help text differs from the cli.c command table' "$s"
+    wait_normalized_text "$want" 8 || fail 'c1: help text differs from the cli.c command table' "$s"
     # uptime/modules/clear had never run in any area; spot-check them here
     # so every command in the help table has at least one real-IOCS pass.
     type_cmd 'uptime'
@@ -992,10 +1012,8 @@ run_c6() {
     key bs
     type_text 'p'
     key return
-    sleep 2
-    snap
     local want=$(norm_text "$HELP_EXPECTED")
-    [[ "$(norm_text "$s")" == *"$want"* ]] ||
+    wait_normalized_text "$want" 8 ||
         fail 'c6: BS did not delete the trailing character' "$s"
     # Double deletion mid-word: "versioz" + BS + BS + "on" -> "version".
     type_text 'versioz'
@@ -1003,9 +1021,7 @@ run_c6() {
     key bs
     type_text 'on'
     key return
-    sleep 2
-    snap
-    print -r -- "$s" | grep -Fq 'SSOS-9 CLI preemptive minimum' ||
+    wait_command_result 'version' 'SSOS-9 CLI preemptive minimum' 8 ||
         fail 'c6: double BS did not edit the line into version' "$s"
     # Clear the preceding version result so only this edit can satisfy the check.
     type_cmd 'clear'
@@ -1117,10 +1133,8 @@ run_c3() {
     key f2
     sleep 1.5
     type_cmd 'help'
-    sleep 2
-    snap
     local want=$(norm_text "$HELP_EXPECTED")
-    [[ "$(norm_text "$s")" == *"$want"* ]] || \
+    wait_normalized_text "$want" 8 || \
         fail 'c3: window 2 did not run help' "$s"
     key f3
     sleep 1.5
@@ -1139,15 +1153,12 @@ run_c3() {
     print -r -- "$s" | grep -Fq 'Multiplexer:' || fail 'c3: window 1 content not restored' "$s"
     [[ "$(norm_text "$s")" != *"$want"* ]] || fail 'c3: window 1 shows window 2 output' "$s"
     key f2
-    sleep 1.5
-    snap
-    [[ "$(norm_text "$s")" == *"$want"* ]] || fail 'c3: window 2 did not retain help output' "$s"
+    wait_normalized_text "$want" 8 || fail 'c3: window 2 did not retain help output' "$s"
     key f3
-    sleep 1.5
-    snap
+    wait_screen 'PID PPID STATE NAME MODULE DATA GOT STACK' 8 || fail 'c3: window 3 did not retain ps' "$s"
     require 'c3 window 3 retains ps' "$s" 'PID PPID STATE NAME MODULE DATA GOT STACK'
     key f1
-    sleep 1
+    wait_screen 'Multiplexer:' 8 || fail 'c3: window 1 content not restored' "$s"
     ssos_exit
     print 'PASS c3: per-window output retained and restored across F1/F2/F3'
 }
@@ -1176,15 +1187,12 @@ run_c4() {
     print -r -- "$s" | grep -Fq 'arena free_bytes=' && \
         fail 'c4: F3 switch not observable (window 2 content still shown)' "$s"
     key f2
-    sleep 1.5
-    snap
-    print -r -- "$s" | grep -Fq 'arena free_bytes=' || fail 'c4: window 2 output was not retained' "$s"
+    wait_screen 'arena free_bytes=' 8 || fail 'c4: window 2 output was not retained' "$s"
     key f3
-    sleep 1.5
-    snap
+    wait_screen 'PID PPID STATE NAME MODULE DATA GOT STACK' 8 || fail 'c4: window 3 did not retain ps' "$s"
     require 'c4 window 3 retains ps' "$s" 'PID PPID STATE NAME MODULE DATA GOT STACK'
     key f1
-    sleep 1
+    wait_screen 'Multiplexer:' 8 || fail 'c4: window 1 content not restored' "$s"
     ssos_exit
     print 'PASS c4: F1/F2/F3 select the intended mux windows and retain output'
 }
@@ -1210,9 +1218,7 @@ run_c5() {
     key 5
     wait_screen 'KEY: 0035' 6 || fail 'c5: key 5 not reported as 0035' "$s"
     key f5
-    sleep 2
-    snap
-    print -r -- "$s" | grep -Eq 'KEY: (0[1-9A-F]|[1-9A-F][0-9A-F])00' ||
+    wait_screen 'KEY: (0[1-9A-F]|[1-9A-F][0-9A-F])00' 8 -E ||
         fail 'c5: special key f5 not reported as scan<<8' "$s"
     key q
     wait_screen 'exited with status 0' 10 || fail 'c5: console module did not quit on q' "$s"
@@ -1253,8 +1259,7 @@ run_d2() {
     wait_line '> ' 10 || fail 'd2: no prompt after :wq' "$s"
     print '== d2 reopen the saved file =='
     type_cmd "run test/edit test/$name.TXT"
-    sleep 3
-    snap
+    wait_screen 'd2line2' 10 || fail 'd2: reopened file did not show d2line2' "$s"
     print -r -- "$s" | grep -Fq 'd2line1' || fail 'd2: reopened file lacks d2line1' "$s"
     print -r -- "$s" | grep -Fq 'd2line2' || fail 'd2: reopened file lacks d2line2' "$s"
     type_cmd ':q!'
@@ -1402,10 +1407,8 @@ run_f1() {
     require 'f1 initial prompt' "$s" 'A:\>'
     boot_ssos || fail 'f1: ssos9 boot failed'
     type_cmd 'mem'
-    sleep 1
-    snap
-    local base=$(print -r -- "$s" | grep -o 'arena free_bytes=[0-9]* largest_free=[0-9]*' | tail -1)
-    [[ -n $base ]] || fail 'f1: no arena baseline' "$s"
+    wait_arena_after '> mem' 8 || fail 'f1: no arena baseline' "$s"
+    local base=$REPLY_ARENA
     # Each trailing-& builtin runs in an isolated kernel-entry child whose
     # output interleaves on the same console; the IOCS lock keeps lines whole.
     type_cmd 'help&'
@@ -1430,9 +1433,9 @@ run_f1() {
         wait_screen "PID $pid exited with status " 8 || fail "f1: PID $pid was not reaped" "$s"
     done
     type_cmd 'mem'
-    sleep 1
-    snap
-    local after=$(print -r -- "$s" | grep -o 'arena free_bytes=[0-9]* largest_free=[0-9]*' | tail -1)
+    wait_arena_after "PID $p3 exited with status " 8 ||
+        fail 'f1: no arena sample after final reap' "$s"
+    local after=$REPLY_ARENA
     [[ "$after" == "$base" ]] || fail 'f1: arena did not return to baseline' \
         "baseline: $base"$'\n'"after: $after"
     ssos_exit
@@ -1489,10 +1492,8 @@ run_g1() {
     require 'g1 initial prompt' "$s" 'A:\>'
     boot_ssos || fail 'g1: ssos9 boot failed'
     type_cmd 'mem'
-    sleep 1
-    snap
-    local base=$(print -r -- "$s" | grep -o 'arena free_bytes=[0-9]* largest_free=[0-9]*' | tail -1)
-    [[ -n $base ]] || fail 'g1: no arena baseline' "$s"
+    wait_arena_after '> mem' 8 || fail 'g1: no arena baseline' "$s"
+    local base=$REPLY_ARENA
     local i pid last=0
     for ((i = 1; i <= 5; i++)); do
         type_cmd 'run counter&'
@@ -1507,9 +1508,9 @@ run_g1() {
         print "g1: cycle $i spawn/kill/wait reaped PID $pid"
     done
     type_cmd 'mem'
-    sleep 1
-    snap
-    local after=$(print -r -- "$s" | grep -o 'arena free_bytes=[0-9]* largest_free=[0-9]*' | tail -1)
+    wait_arena_after "PID $pid exited with status " 8 ||
+        fail 'g1: no arena sample after final reap' "$s"
+    local after=$REPLY_ARENA
     [[ "$after" == "$base" ]] || fail 'g1: arena did not return to baseline' \
         "baseline: $base"$'\n'"after: $after"
     ssos_exit
@@ -1832,10 +1833,8 @@ run_h6() {
     require 'h6 initial prompt' "$s" 'A:\>'
     boot_ssos || fail 'h6: ssos9 boot failed'
     type_cmd 'mem'
-    sleep 1
-    snap
-    local base=$(print -r -- "$s" | grep -o 'arena free_bytes=[0-9]* largest_free=[0-9]*' | tail -1)
-    [[ -n $base ]] || fail 'h6: no arena baseline' "$s"
+    wait_arena_after '> mem' 8 || fail 'h6: no arena baseline' "$s"
+    local base=$REPLY_ARENA
     local i pid last=0
     for ((i = 1; i <= 25; i++)); do
         type_cmd 'run counter&'
@@ -1846,10 +1845,11 @@ run_h6() {
         type_cmd "kill $pid"
         wait_screen 'Kill requested.' 8 || fail "h6: cycle $i kill failed" "$s"
         type_cmd "wait $pid"
-        wait_screen "PID $pid exited with status " 8 || fail "h6: cycle $i reap failed" "$s"
+        # The foreground shell processes mem only after wait. One screen
+        # poll proves both the matching reap and its following arena sample.
         type_cmd 'mem'
         wait_arena_after "PID $pid exited with status " 8 ||
-            fail "h6: cycle $i missing arena sample after reap" "$s"
+            fail "h6: cycle $i missing reap or subsequent arena sample" "$s"
         [[ "$REPLY_ARENA" == "$base" ]] ||
             fail "h6: cycle $i arena changed ($base -> $REPLY_ARENA)" "$s"
         if (( i % 5 == 0 )); then print "h6: $i cycles done"; fi

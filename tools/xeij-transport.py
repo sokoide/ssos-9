@@ -3,6 +3,7 @@
 
 import errno
 import fcntl
+import math
 import os
 import stat
 import subprocess
@@ -57,9 +58,12 @@ def main(args):
         send(path, None, float(timeout))
     elif operation == "keys":
         path, *keys = parameters
+        interval = float(os.environ.get("SSOS9_XEIJ_KEY_INTERVAL", "0.1"))
+        if not math.isfinite(interval) or not 0 <= interval <= 1:
+            raise ValueError("SSOS9_XEIJ_KEY_INTERVAL must be between 0 and 1 seconds")
         for key in keys:
             send_logged(path, f"typekey {key}", 2)
-            time.sleep(0.1)
+            time.sleep(interval)
     elif operation == "lock":
         path, *command = parameters
         fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)

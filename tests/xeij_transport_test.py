@@ -17,6 +17,81 @@ TOOL = Path(__file__).resolve().parents[1] / "tools" / "xeij-transport.py"
 
 class TransportTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("zsh"), "runner shell is unavailable")
+    def test_screen_checks_clipboard_before_sleeping(self):
+        shell = """
+source "$1"
+unset SSOS9_XEIJ_COPY_DELAY
+ready=$2
+transport() {
+    case "$3" in
+        pbcopy) cat >/dev/null ;;
+        pbpaste) if (( ready )); then print -r -- 'guest screen'; fi ;;
+    esac
+}
+copy_screen() { :; }
+sleep() { print -u2 -r -- "$1"; ready=1; }
+screen
+"""
+        for ready, delays in (("1", ""), ("0", "0.05\n")):
+            with self.subTest(ready=ready):
+                result = subprocess.run(
+                    ["zsh", "-c", shell, "fixture", TOOL.with_name("emulator-itest.sh"), ready],
+                    check=True, capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(result.stdout, "guest screen\n")
+                self.assertEqual(result.stderr, delays)
+
+    @unittest.skipUnless(shutil.which("zsh"), "runner shell is unavailable")
+    def test_mixed_input_batches_preserve_modifier_order(self):
+        shell = """
+source "$1"
+PIPE=fixture
+transport() { print -r -- "$*"; }
+sleep() { :; }
+type_text 'ab&cd_ef'
+"""
+        result = subprocess.run(
+            ["zsh", "-c", shell, "fixture", TOOL.with_name("emulator-itest.sh")],
+            check=True, capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.stdout.splitlines(), [
+            "keys fixture a b",
+            "send fixture presskey shift 2",
+            "send fixture typekey 6 2",
+            "send fixture releasekey shift 2",
+            "keys fixture c d",
+            "send fixture presskey underline 2",
+            "send fixture releasekey underline 2",
+            "keys fixture e f",
+        ])
+
+    @unittest.skipUnless(shutil.which("zsh"), "runner shell is unavailable")
+    def test_editor_batches_keep_their_own_key_interval(self):
+        shell = """
+source "$1"
+PIPE=fixture
+export SSOS9_XEIJ_KEY_INTERVAL=0.05
+transport() {
+    if [[ $1 == keys ]]; then
+        python3 -c 'import os; print(os.environ["SSOS9_XEIJ_KEY_INTERVAL"])'
+    fi
+    print -r -- "$*"
+}
+sleep() { :; }
+type_editor_lines $'abc\ndef'
+type_text xyz
+"""
+        result = subprocess.run(
+            ["zsh", "-c", shell, "fixture", TOOL.with_name("emulator-itest.sh")],
+            check=True, capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.stdout.splitlines(), [
+            "0.15", "keys fixture a b c", "send fixture typekey return 2",
+            "0.15", "keys fixture d e f", "send fixture typekey return 2",
+            "0.05", "keys fixture x y z",
+        ])
+
+    @unittest.skipUnless(shutil.which("zsh"), "runner shell is unavailable")
     def test_checked_command_rejects_corrupt_guest_echo_before_enter(self):
         script = TOOL.with_name("emulator-itest.sh")
         shell = """
