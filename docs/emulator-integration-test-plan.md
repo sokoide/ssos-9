@@ -6,7 +6,7 @@
 (osascript key code) で届き、IOCS 0x3B00/0x3D00/0x3700 を実測。shell 行編集も同日修正でこれらを消費)、
 H1 プローブ拡張 (IERA/IMRA/TACR/VR + Timer A/KEY/CRTC ベクタ、TADR は動作カウンタのため除外。拡張 15 項目で 5 反復 PASS)、
 c1 拡張 (uptime/modules/clear/version)。H2 ランナー (`tools/mpx68k-h2.sh`) は実 MPX68K で 11/11 PASS。
-追加テストと高速化の詳細は docs/test-coverage-and-speedup-plan.md**。
+受入の全体手順と性能ゲートは [acceptance-test-plan.md](acceptance-test-plan.md) を参照。
 `smount` は Human68k 形式の先頭パーティションのみを受け付け、MS-DOS 型 FAT16 は拒否される。
 パスの 8.3 名照合は大文字小文字を区別しない (Human68k 側の作成・検索の挙動に合わせている)。
 
@@ -136,7 +136,7 @@ P2 = 既にユーザー手動実績があり自動化で回帰化するもの。
 | --- | --- | --- | --- | --- | --- |
 | G1 | spawn/kill/wait 反復と baseline 復帰 | `run counter` → Ctrl-C → `wait` ×5 → `mem` | free_bytes/largest_free が起動直後と一致 | P2 | ○ |
 
-### H. カバレッジレビュー追加 (2026-11-14、docs/test-coverage-and-speedup-plan.md 由来)
+### H. カバレッジレビュー追加 (2026-11-14)
 
 | ID | 概要 | 手順 | 合格基準 | 状態 |
 | --- | --- | --- | --- | --- |

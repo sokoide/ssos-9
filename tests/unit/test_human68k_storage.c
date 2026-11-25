@@ -21,7 +21,7 @@ static void b16(uint8_t* p, uint16_t n) { p[0] = n >> 8; p[1] = n; }
 static void b32(uint8_t* p, uint32_t n) { p[0] = n >> 24; p[1] = n >> 16; p[2] = n >> 8; p[3] = n; }
 static void test_human68k_captured_entries(void) {
     /* Human68k 3.02 COPY on an XEiJ HDS clone, 2026-11-21.
-     * See docs/test-coverage-and-speedup-plan.md for the byte evidence. */
+     * See tests/README.md for the byte evidence. */
     static const uint8_t entries[][32] = {
         {0x70, 0x32, 0x73, 0x6d, 0x61, 0x6c, 0x6c, 0x20,
          0x62, 0x69, 0x6e, 0x20, 0x00, 0x00, 0x00, 0x00,

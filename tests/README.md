@@ -32,7 +32,7 @@ assembler. The root Makefile exposes:
   `SSOS9_XEIJ_CGROM` absolute paths because they include emulator restarts.
   Compare saved reports with `make test-emulator-benchmark-compare-short`
   or `...-compare-full`; thresholds and setup are in
-  [the coverage and speedup plan](../docs/test-coverage-and-speedup-plan.md).
+  [the acceptance plan](../docs/acceptance-test-plan.md).
 - `make test-asm-host`: assembler host unit tests against fixed expectations
   (lexer/parser: 341 checks, encoder: 266 checks, S9O1 object output). It
   also builds `build/asm-host`, a host entry point sharing the module's
@@ -502,7 +502,7 @@ wedged in the XEiJ ROM debugger after the keyboard path froze; restarting
 the emulator app restored Human68k, consistent with the earlier freeze
 note. Physical hardware was not tested.
 
-On 2026-11-14, a coverage review (docs/test-coverage-and-speedup-plan.md)
+On 2026-11-14, a coverage review
 produced test additions and XEiJ run-time speedups, all in
 tools/emulator-itest.sh plus the unit/QEMU suites.
 

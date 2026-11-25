@@ -1,6 +1,6 @@
 # SSOS-9 受入テスト手順
 
-更新日: 2026-11-21
+更新日: 2026-11-25
 
 この文書は、SSOS-9 の host/unit、QEMU、XEiJ、MPX68K 受入テストを一つの実行順にまとめたものです。実行結果はこの文書の末尾の記録票へ記入してください。実装済みテストの個別説明は本文に含め、実行スクリプトの正確なコマンドや詳細なデバッグ情報が必要な場合だけ関連文書を参照します。
 
@@ -20,7 +20,7 @@
 | G4: MPX68Kフロッピー | `make test-mpx68k-h2` | 11ゲートすべてPASS。複数クラスタ読出し、負例、Human68k復帰、媒体整合性を確認 |
 | G5: 性能比較 | baseline/candidate 各30 short・10 full | short中央値20%以上、full中央値30%以上短縮。suite p95とsession reuse p95が悪化しない |
 
-G1〜G4が機能受入、G5はXEiJ統合テストの高速化を受け入れるゲートです。G5の比較用baselineがない場合、テストケースのPASSは報告できますが、統計的な高速化目標の達成とは報告しません。現在の計画資料でも30/10回の比較計測は未実施です。
+G1〜G4が機能受入、G5はXEiJ統合テストの高速化を受け入れるゲートです。2026-11-25に高速化変更をコミットし、MPX68K H2は11/11、複製XEiJのa2/c1/c3/c4/e3はPASSしました。G5の30/10回比較と中央値・p95判定は未実施のため、統計的な性能受け入れは未完了です。代表ケースのPASSはこの判定を代替しません。
 
 XEiJ/MPX68Kの結果は物理X68000の実機合格を意味しません。実機ハードウェアでの最終確認は別ゲートです。XEiJでは本物のキーボード・フロッピーディスク媒体の動作も証明できません。
 
@@ -269,5 +269,5 @@ Notes / deviations:
 - `tests/README.md`: host/QEMUの対象範囲、手動fixture作成、MPX68K H2の過去実績
 - `docs/emulator-integration-test-plan.md`: XEiJ各ケースの内部手順、個別の判定実装
 - `docs/emulator-remote-operation.md`: XEiJ制御FIFO、プロファイル、画面コピーとトラブルシューティング
-- `docs/test-coverage-and-speedup-plan.md`: 追加テストの背景と高速化計画の測定基準
+- G5性能比較: 高速化前後の同一環境baseline/candidateを30 short・10 fullずつ実行して比較
 - `AGENTS.md`: 製品範囲と検証境界
