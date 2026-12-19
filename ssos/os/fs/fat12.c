@@ -1,12 +1,10 @@
-#include "fat12.h"
+#include "fat_internal.h"
 
 #include <stddef.h>
 
 /* Shared by every FAT routine; see fat12.h for the two-buffer rule. */
 static uint8_t fat_scratch[SS_FAT_SECTOR_BYTES] __attribute__((aligned(4)));
 static uint8_t data_scratch[SS_FAT_SECTOR_BYTES] __attribute__((aligned(4)));
-
-uint8_t* ss_fat_fat_scratch(void) { return fat_scratch; }
 
 uint8_t* ss_fat_data_scratch(void) { return data_scratch; }
 
@@ -88,7 +86,55 @@ static int short_name(const char* name, uint8_t out[11]) {
     return base && (!dot || ext) ? 0 : -1;
 }
 
-static int next_cluster(SSFat12* v, uint16_t cluster, uint16_t* next);
+static int load_fat(SSFatCursor* cursor, uint32_t index) {
+    SSFat12* v = cursor->volume;
+    if (index >= v->fat_sectors) return -1;
+    if (index == cursor->loaded) return 0;
+    cursor->loaded = UINT32_MAX;
+    if (v->read_sector(v->context, v->fat_start + index, fat_scratch)) return -1;
+    cursor->loaded = index;
+    return 0;
+}
+
+int ss_fat_next(SSFatCursor* cursor, uint16_t cluster, uint16_t* next) {
+    SSFat12* v = cursor->volume;
+    uint32_t pos = v->fat_bits == 12 ? cluster + cluster / 2u : cluster * 2u;
+    uint32_t index = ss_fat_sector_index(v, pos);
+    uint32_t offset = pos & (v->sector_size - 1u);
+    if (load_fat(cursor, index)) return -1;
+    /* Packed FAT12 entries may straddle sectors. Save the low byte before
+     * replacing the scratch contents. */
+    uint16_t value = fat_scratch[offset];
+    if (++offset == v->sector_size) {
+        if (load_fat(cursor, index + 1u)) return -1;
+        offset = 0;
+    }
+    value |= (uint16_t)fat_scratch[offset] << 8;
+    if (v->fat_bits == 12)
+        value = (cluster & 1u) ? value >> 4 : value & 0xfffu;
+    else if (v->fat_big_endian)
+        value = (uint16_t)((value << 8) | (value >> 8));
+    *next = value;
+    return 0;
+}
+
+/* Human68k uses FAT1 only. Keep writes synchronous and discard the tag
+ * on failure: a subsequent rollback must see the actual disk contents. */
+int ss_fat_set16(SSFatCursor* cursor, SSFatWriteSector write, uint16_t cluster,
+                 uint16_t value) {
+    SSFat12* v = cursor->volume;
+    uint32_t pos = (uint32_t)cluster * 2u;
+    uint32_t index = ss_fat_sector_index(v, pos);
+    uint32_t offset = pos & (v->sector_size - 1u);
+    if (load_fat(cursor, index)) return -1;
+    fat_scratch[offset] = (uint8_t)(v->fat_big_endian ? value >> 8 : value);
+    fat_scratch[offset + 1] = (uint8_t)(v->fat_big_endian ? value : value >> 8);
+    if (write(v->context, v->fat_start + index, fat_scratch)) {
+        cursor->loaded = UINT32_MAX;
+        return -1;
+    }
+    return 0;
+}
 
 /* Human68k preserves the case a file was created with and its own lookups
  * are case-insensitive, so match stored 8.3 names case-insensitively.
@@ -102,13 +148,95 @@ static uint8_t up_ascii(uint8_t c) {
     return (c >= 'a' && c <= 'z') ? (uint8_t)(c - ('a' - 'A')) : c;
 }
 
+static int entry_matches(const SSFat12* v, const uint8_t* entry,
+                         const uint8_t* wanted) {
+    if (entry[11] & 0x08) return 0; /* volume label or LFN */
+    for (unsigned i = 0; i < 11; i++)
+        if (up_ascii(entry[i]) != wanted[i]) return 0;
+    if (!v->human68k) return 1;
+    if (entry[12] >= 0x20u || entry[13] >= 0x20u) return 0;
+    for (unsigned i = 14; i < 22; i++)
+        if (entry[i]) return 0;
+    return 1;
+}
+
+static int valid_dir_cluster(const SSFat12* v, uint16_t cluster) {
+    return cluster >= 2 && cluster < v->cluster_count + 2u && cluster < 0xfff0u;
+}
+
+/* Inserting at the final slot of a sector moves the end marker into the
+ * next sector, which may be in a non-contiguous directory cluster. */
+static int locate_next_sector(SSFatCursor* cursor, uint16_t cluster,
+                              int more_in_span, SSFatLocation* loc) {
+    if (more_in_span) {
+        loc->next_sector = loc->sector + 1u;
+    } else {
+        if (!cluster) return 0; /* fixed root exhausted */
+        uint16_t next;
+        if (ss_fat_next(cursor, cluster, &next)) return -1;
+        if (next >= 0xfff8u) return 0;
+        if (next == cluster || !valid_dir_cluster(cursor->volume, next)) return -1;
+        loc->next_sector = ss_fat_cluster_start(cursor->volume, next);
+    }
+    loc->has_next_sector = 1;
+    return 0;
+}
+
+/* Search one component. Prefer a match over the first deleted slot. The
+ * fixed root is one span; each subdirectory cluster is a separate span. */
+static int scan_directory(SSFat12* v, uint16_t directory, SSFatLocation* loc) {
+    SSFatCursor cursor = ss_fat_cursor(v);
+    uint16_t cluster = directory;
+    int have_free = 0;
+    uint32_t spans = directory ? v->cluster_count : 1u;
+    for (uint32_t n = 0; n < spans; n++) {
+        if (directory && !valid_dir_cluster(v, cluster)) return -1;
+        uint32_t sector = directory ? ss_fat_cluster_start(v, cluster) : v->root_start;
+        uint32_t remaining = directory
+            ? (uint32_t)v->sectors_per_cluster * (v->sector_size / 32u)
+            : v->root_entries;
+        for (; remaining; sector++) {
+            if (sector >= v->total_sectors ||
+                v->read_sector(v->context, sector, data_scratch)) return -1;
+            for (unsigned off = 0; off < v->sector_size && remaining;
+                 off += 32, remaining--) {
+                const uint8_t* entry = data_scratch + off;
+                if (entry[0] == 0xe5) {
+                    if (!have_free) {
+                        loc->sector = sector;
+                        loc->offset = (uint16_t)off;
+                        have_free = 1;
+                    }
+                    continue;
+                }
+                if (!entry[0]) {
+                    if (have_free) return 0;
+                    loc->sector = sector;
+                    loc->offset = (uint16_t)off;
+                    loc->was_end = 1;
+                    if (off + 32u < v->sector_size) return 0;
+                    return locate_next_sector(&cursor, cluster, remaining > 1, loc);
+                }
+                if (!entry_matches(v, entry, loc->name)) continue;
+                loc->sector = sector;
+                loc->offset = (uint16_t)off;
+                loc->found = 1;
+                for (unsigned j = 0; j < 32; j++) loc->entry[j] = entry[j];
+                return 0;
+            }
+        }
+        if (!directory) break;
+        if (ss_fat_next(&cursor, cluster, &cluster)) return -1;
+        if (cluster >= 0xfff8u) break;
+    }
+    return have_free ? 0 : -1;
+}
+
 int ss_fat_locate(SSFat12* v, const char* path, SSFatLocation* loc) {
-    uint8_t* sector = ss_fat_data_scratch();
-    uint16_t directory = 0;
     if (!v || !v->read_sector || !path || !loc) return -1;
-    if (v->human68k && (path[0] == 'A' || path[0] == 'a') && path[1] == ':')
-        path += 2;
+    if (v->human68k && up_ascii(path[0]) == 'A' && path[1] == ':') path += 2;
     if (v->human68k && (*path == '\\' || *path == '/')) path++;
+    uint16_t directory = 0;
     for (unsigned depth = 0; depth < 16; depth++) {
         char component[13];
         unsigned len = 0;
@@ -117,182 +245,74 @@ int ss_fat_locate(SSFat12* v, const char* path, SSFatLocation* loc) {
             component[len++] = *path++;
         }
         component[len] = 0;
-        uint8_t wanted[11];
-        if (short_name(component, wanted)) return -1;
+        SSFatLocation match = {0};
+        if (short_name(component, match.name)) return -1;
         int more = *path != 0;
-        if (more) {
-            if (!v->human68k || !*++path) return -1;
+        if (more && (!v->human68k || !*++path)) return -1;
+        if (scan_directory(v, directory, &match)) return -1;
+        if (!more) {
+            if (match.found && (match.entry[11] & 0x10)) return -1;
+            *loc = match;
+            return 0;
         }
-        uint32_t limit = directory ? v->cluster_count : v->root_entries;
-        uint32_t examined = 0;
-        uint16_t cluster = directory;
-        SSFatLocation free_loc = {0};
-        int have_free = 0;
-        for (uint32_t chain = 0; chain < (directory ? v->cluster_count : 1u); chain++) {
-            if (directory && (cluster < 2 || cluster >= v->cluster_count + 2u || cluster >= 0xfff0)) return -1;
-            uint32_t start = directory ? v->data_start + ((uint32_t)cluster - 2u) * v->sectors_per_cluster : v->root_start;
-            uint32_t count = directory ? v->sectors_per_cluster : (v->root_entries + v->sector_size / 32u - 1u) / (v->sector_size / 32u);
-            for (uint32_t s = 0; s < count; s++) {
-                if (start + s >= v->total_sectors || v->read_sector(v->context, start + s, sector)) return -1;
-                for (uint32_t off = 0; off < v->sector_size && (directory || examined < limit); off += 32, examined++) {
-                    const uint8_t* e = sector + off;
-                    if (!e[0] || e[0] == 0xe5) {
-                        int end = !e[0];
-                        if (!have_free) {
-                            free_loc.sector = start + s; free_loc.offset = (uint16_t)off;
-                            free_loc.was_end = end; have_free = 1;
-                            if (end && off + 32u == v->sector_size) {
-                                if ((!directory && examined + 1u < v->root_entries) ||
-                                    (directory && s + 1u < count)) {
-                                    free_loc.next_sector = start + s + 1u;
-                                    free_loc.has_next_sector = 1;
-                                } else if (directory) {
-                                    uint16_t next;
-                                    if (next_cluster(v, cluster, &next)) return -1;
-                                    if (next < 0xfff8) {
-                                        if (next < 2 || next >= v->cluster_count + 2u ||
-                                            next >= 0xfff0 || next == cluster) return -1;
-                                        free_loc.next_sector = v->data_start + ((uint32_t)next - 2u) * v->sectors_per_cluster;
-                                        free_loc.has_next_sector = 1;
-                                    }
-                                }
-                            }
-                        }
-                        if (end) goto scan_done;
-                        continue;
-                    }
-                    if (e[11] & 0x08) continue;
-                    unsigned j = 0;
-                    while (j < 11 && up_ascii(e[j]) == wanted[j]) j++;
-                    if (j != 11) continue;
-                    if (v->human68k) {
-                        if (e[12] >= 0x20u || e[13] >= 0x20u) continue;
-                        for (j = 14; j < 22 && !e[j]; j++) {}
-                        if (j != 22) continue;
-                    }
-                    if (more) {
-                        if (!(e[11] & 0x10)) return -1;
-                        directory = le16(e + 26);
-                        goto next_component;
-                    }
-                    if (e[11] & 0x10) return -1;
-                    loc->sector = start + s; loc->offset = (uint16_t)off;
-                    loc->found = 1; loc->was_end = 0;
-                    for (j = 0; j < 32; j++) loc->entry[j] = e[j];
-                    for (j = 0; j < 11; j++) loc->name[j] = wanted[j];
-                    return 0;
-                }
-            }
-            if (!directory) break;
-            uint16_t next;
-            if (next_cluster(v, cluster, &next)) return -1;
-            if (next >= 0xfff8) break;
-            cluster = next;
-        }
-scan_done:
-        if (more || !have_free) return -1;
-        *loc = free_loc;
-        for (unsigned j = 0; j < 11; j++) loc->name[j] = wanted[j];
-        return 0;
-next_component:;
+        if (!match.found || !(match.entry[11] & 0x10)) return -1;
+        directory = le16(match.entry + 26);
     }
     return -1;
 }
 
-/* Root-directory 8.3 lookup for a generic BPB volume (the floppy `load`
- * path). Human68k volumes resolve through ss_fat_locate instead. */
-static int fat12_open_root(SSFat12* v, const char* name, SSFat12File* file) {
-    uint8_t expected[11];
-    uint8_t* sector = ss_fat_data_scratch();
-    if (!v || !v->read_sector || !file || short_name(name, expected)) return -1;
-    for (uint32_t i = 0; i < v->root_entries; i++) {
-        uint32_t per_sector = v->sector_size / 32u;
-        if (i % per_sector == 0 &&
-            v->read_sector(v->context, v->root_start + i / per_sector, sector))
-            return -1;
-        const uint8_t* entry = sector + (i % per_sector) * 32u;
-        if (!entry[0]) break;
-        if (entry[0] == 0xe5 || (entry[11] & 0x18u)) continue;
-        unsigned j = 0;
-        while (j < 11 && entry[j] == expected[j]) j++;
-        if (j != 11) continue;
-        uint32_t size = le32(entry + 28);
-        uint16_t cluster = le16(entry + 26);
-        if (size && (cluster < 2 || cluster >= v->cluster_count + 2u)) return -1;
-        uint32_t bytes_per_cluster = (uint32_t)v->sectors_per_cluster * v->sector_size;
-        uint32_t needed = size / bytes_per_cluster + (size % bytes_per_cluster != 0);
-        if (needed > v->cluster_count) return -1;
-        /* A deterministic FAT chain that reaches EOC at exactly needed
-         * clusters cannot contain a cycle; bounding traversal also avoids an
-         * 8 KiB FAT16 bitmap on the small kernel stack. */
-        uint16_t current = cluster;
-        for (uint32_t n = 0; n < needed; n++) {
-            if (current < 2 || current >= v->cluster_count + 2u ||
-                current >= (v->fat_bits == 12 ? 0xff0u : 0xfff0u)) return -1;
-            uint16_t next;
-            if (next_cluster(v, current, &next)) return -1;
-            if (n + 1u == needed) {
-                if (next < (v->fat_bits == 12 ? 0xff8u : 0xfff8u)) return -1;
-            } else {
-                current = next;
-            }
-        }
-        file->volume = v;
-        file->size = size;
-        file->offset = 0;
-        file->cursor_cluster = cluster;
-        file->cursor_index = 0;
-        return 0;
-    }
-    return -1;
-}
+/* Validate the complete chain before publishing the reader. A deterministic
+ * chain reaching EOC at exactly the expected length cannot contain a cycle. */
+int ss_fat_open_entry(SSFat12* v, const uint8_t* entry, SSFat12File* file) {
+    uint32_t size = le32(entry + 28);
+    uint16_t first = le16(entry + 26);
+    uint32_t bytes = (uint32_t)v->sectors_per_cluster * v->sector_size;
+    uint32_t needed = size ? 1u + (size - 1u) / bytes : 0;
+    /* Human68k also permits an allocated cluster for an empty file. */
+    if (!size && v->human68k && first) needed = 1;
+    if (needed > v->cluster_count) return -1;
 
-static int validate_human_chain(SSFat12* v, uint16_t current, uint32_t needed) {
+    SSFatCursor cursor = ss_fat_cursor(v);
+    uint16_t reserved = v->fat_bits == 12 ? 0xff0u : 0xfff0u;
+    uint16_t eoc = v->fat_bits == 12 ? 0xff8u : 0xfff8u;
+    uint16_t current = first;
     for (uint32_t n = 0; n < needed; n++) {
-        uint16_t next;
         if (current < 2 || current >= v->cluster_count + 2u ||
-            current >= 0xfff0 || next_cluster(v, current, &next))
+            current >= reserved || ss_fat_next(&cursor, current, &current))
             return -1;
-        if (n + 1u == needed && next < 0xfff8) return -1;
-        current = next;
     }
+    if (needed && current < eoc) return -1;
+    *file = (SSFat12File){.volume = v, .size = size, .cursor_cluster = first};
     return 0;
+}
+
+/* Generic BPB floppies use an exact 8.3 root match, without Human68k
+ * case folding, suffix metadata or subdirectories. */
+static int open_root(SSFat12* v, const char* name, SSFat12File* file) {
+    uint8_t expected[11];
+    if (short_name(name, expected)) return -1;
+    uint32_t remaining = v->root_entries;
+    for (uint32_t sector = v->root_start; remaining; sector++) {
+        if (v->read_sector(v->context, sector, data_scratch)) return -1;
+        for (unsigned off = 0; off < v->sector_size && remaining;
+             off += 32, remaining--) {
+            const uint8_t* entry = data_scratch + off;
+            if (!entry[0]) return -1;
+            if (entry[0] == 0xe5 || (entry[11] & 0x18u)) continue;
+            unsigned j = 0;
+            while (j < 11 && entry[j] == expected[j]) j++;
+            if (j == 11) return ss_fat_open_entry(v, entry, file);
+        }
+    }
+    return -1;
 }
 
 int ss_fat12_open(SSFat12* v, const char* name, SSFat12File* file) {
-    if (!v || !v->human68k) return fat12_open_root(v, name, file);
+    if (!v || !v->read_sector || !file) return -1;
+    if (!v->human68k) return open_root(v, name, file);
     SSFatLocation loc;
-    if (!file || ss_fat_locate(v, name, &loc) || !loc.found) return -1;
-    uint32_t size = le32(loc.entry + 28);
-    uint16_t cluster = le16(loc.entry + 26);
-    uint32_t bytes = (uint32_t)v->sectors_per_cluster * v->sector_size;
-    uint32_t needed = size / bytes + (size % bytes != 0);
-    if (!needed && cluster) needed = 1;
-    if (needed > v->cluster_count ||
-        (needed && validate_human_chain(v, cluster, needed)))
-        return -1;
-    file->volume = v; file->size = size; file->offset = 0;
-    file->cursor_cluster = cluster; file->cursor_index = 0;
-    return 0;
-}
-
-static int next_cluster(SSFat12* v, uint16_t cluster, uint16_t* next) {
-    uint8_t* sector = ss_fat_fat_scratch();
-    uint32_t bps = v->sector_size;
-    uint32_t pos = v->fat_bits == 12 ? cluster + cluster / 2u : cluster * 2u;
-    if (pos / bps >= v->fat_sectors ||
-        v->read_sector(v->context, v->fat_start + pos / bps, sector)) return -1;
-    uint16_t value = sector[pos % bps];
-    pos++;
-    if (!(pos % bps) &&
-        (pos / bps >= v->fat_sectors ||
-         v->read_sector(v->context, v->fat_start + pos / bps, sector)))
-        return -1;
-    value |= (uint16_t)sector[pos % bps] << 8;
-    if (v->fat_bits == 16 && v->fat_big_endian) value = (uint16_t)((value << 8) | (value >> 8));
-    *next = v->fat_bits == 16 ? value :
-            (cluster & 1u) ? value >> 4 : value & 0xfffu;
-    return 0;
+    if (ss_fat_locate(v, name, &loc) || !loc.found) return -1;
+    return ss_fat_open_entry(v, loc.entry, file);
 }
 
 int32_t ss_fat12_read(void* context, uint8_t* out, uint32_t size) {
@@ -302,27 +322,36 @@ int32_t ss_fat12_read(void* context, uint8_t* out, uint32_t size) {
     SSFat12* v = file->volume;
     if (file->offset > file->size) return -1;
     if (size > file->size - file->offset) size = file->size - file->offset;
-    uint32_t done = 0, cluster_bytes = (uint32_t)v->sectors_per_cluster * v->sector_size;
+    if (!size) return 0;
+    SSFatCursor cursor = ss_fat_cursor(v);
+    uint32_t done = 0;
+    uint32_t cluster_bytes = (uint32_t)v->sectors_per_cluster * v->sector_size;
     uint16_t cluster = file->cursor_cluster;
     uint32_t cluster_index = file->cursor_index;
+    uint32_t target_index = file->offset / cluster_bytes;
+    uint32_t within = file->offset & (cluster_bytes - 1u);
     while (done < size) {
-        uint32_t position = file->offset + done;
-        uint32_t steps = position / cluster_bytes;
-        if (steps >= v->cluster_count || steps < cluster_index) return -1;
-        while (cluster_index < steps) {
+        if (target_index >= v->cluster_count || target_index < cluster_index) return -1;
+        while (cluster_index < target_index) {
             if (cluster < 2 || cluster >= v->cluster_count + 2u ||
-                next_cluster(v, cluster, &cluster)) return -1;
+                ss_fat_next(&cursor, cluster, &cluster)) return -1;
             cluster_index++;
         }
         if (cluster < 2 || cluster >= v->cluster_count + 2u) return -1;
-        uint32_t within = position % cluster_bytes;
-        uint32_t logical = v->data_start + (cluster - 2u) * v->sectors_per_cluster + within / v->sector_size;
+        uint32_t offset = within & (v->sector_size - 1u);
+        uint32_t logical = ss_fat_cluster_start(v, cluster) + ss_fat_sector_index(v, within);
         if (logical >= v->total_sectors || v->read_sector(v->context, logical, sector)) return -1;
-        uint32_t count = v->sector_size - within % v->sector_size;
+        uint32_t count = v->sector_size - offset;
         if (count > size - done) count = size - done;
-        for (uint32_t i = 0; i < count; i++) out[done + i] = sector[within % v->sector_size + i];
+        for (uint32_t i = 0; i < count; i++) out[done + i] = sector[offset + i];
         done += count;
+        within += count;
+        if (within == cluster_bytes) {
+            within = 0;
+            target_index++;
+        }
     }
+    /* Publish the last cluster actually read only after the whole call succeeds. */
     file->offset += done;
     file->cursor_cluster = cluster;
     file->cursor_index = (uint16_t)cluster_index;

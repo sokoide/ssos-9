@@ -365,6 +365,13 @@ TEST(cli_scsi_mount_write_read) {
     for (int32_t fd = 3; fd < 11; fd++)
         ASSERT_EQ(ss_system_open_reader(2, "TEST.TXT"), fd);
     ASSERT_EQ(ss_system_open_reader(3, "TEST.TXT"), -1);
+    /* Reuse the lowest hole for this owner, even if another owner has
+     * the same fd and an earlier slot is free. */
+    ASSERT_EQ(ss_system_close_fd(1, 5), 0);
+    ASSERT_EQ(ss_system_close_fd(2, 9), 0);
+    ASSERT_EQ(ss_system_open_reader(2, "TEST.TXT"), 9);
+    ASSERT_EQ(ss_system_open_reader(1, "TEST.TXT"), 5);
+    ASSERT_EQ(ss_system_write_fd(1, 5, chunk, 1), -1);
     ss_system_close_process_files(1);
     ss_system_close_process_files(2);
     ASSERT_EQ(ss_system_open_reader(3, "TEST.TXT"), 3);
@@ -372,6 +379,7 @@ TEST(cli_scsi_mount_write_read) {
     ASSERT_EQ(ss_system_open_writer(1, "TEST.TXT", 1), 3);
     ASSERT_EQ(ss_system_open_reader(2, "TEST.TXT"), -1);
     ASSERT_EQ(ss_system_open_writer(2, "NEW.TXT", 0), -1);
+    ASSERT_EQ(ss_system_read_fd(1, 3, chunk, 1), -1);
     ASSERT_EQ(ss_system_write_fd(2, 3, (const uint8_t*)"bad", 3), -1);
     ASSERT_EQ(ss_system_write_fd(1, 3, (const uint8_t*)"ab", 2), 2);
     /* A whole-file load is rejected while a writer transaction is open;

@@ -14,15 +14,16 @@ static void redraw(void) {
     const SSMuxWindow* window = &mux.windows[mux.active];
     _iocs_b_clr_st();
     for (unsigned y = 0; y < mux.rows; y++) {
+        const uint8_t* row = ss_mux_row(window, y);
         unsigned end = mux.columns;
-        while (end && window->cells[y][end - 1] == ' ') end--;
+        while (end && row[end - 1] == ' ') end--;
         /* Avoid a physical terminal scroll when writing the bottom-right
          * cell. It remains in the backing buffer until the next redraw. */
-        if (y == mux.rows - 1 && end == mux.columns) end--;
+        if (y + 1u == mux.rows && end == mux.columns) end--;
         if (!end) continue;
         _iocs_b_locate(0, (int)y);
         for (unsigned x = 0; x < end; x++)
-            (void)_iocs_b_putc(window->cells[y][x]);
+            (void)_iocs_b_putc(row[x]);
     }
     _iocs_b_locate(window->x, window->y);
 }
@@ -63,9 +64,7 @@ void ss_cli_console_mux_enable(void) {
     uint32_t offset = 0, d2 = 0;
     if (console_region_query(&offset, &d2) == 0)
         (void)ss_mux_region_decode(offset, d2, &region);
-    ss_mux_init(&mux);
-    (void)ss_mux_set_rows(&mux, region.rows);
-    (void)ss_mux_set_columns(&mux, region.columns);
+    (void)ss_mux_configure(&mux, region.rows, region.columns);
     mux_enabled = 1;
     redraw();
     ss_iocs_unlock();
@@ -111,36 +110,36 @@ void ss_iocs_unlock(void) {
     ss_irq_restore(saved_sr);
 }
 
+/* Called under the IOCS lock. Only an active window without a wrap or
+ * scroll can use incremental physical output. */
+static int update_mux_for_output(const uint8_t* bytes, uint32_t length) {
+    if (!mux_enabled) return 1;
+    uint8_t id = ss_process_current_console();
+    uint32_t old_scroll = mux.windows[id].scroll_count;
+    int wrapped = ss_mux_write(&mux, id, bytes, length);
+    if (id != mux.active) return 0;
+    if (!wrapped && mux.windows[id].scroll_count == old_scroll) return 1;
+    redraw();
+    return 0;
+}
+
 /* Background builtins hold the process guard across command execution, so
  * cancellation cannot reclaim a stack while it owns this IOCS lock. */
 void ss_cli_console_print(const char* text) {
     ss_iocs_lock();
-    if (!mux_enabled) _iocs_b_print(text);
-    else {
-        uint32_t size = 0;
+    uint32_t size = 0;
+    if (mux_enabled) {
         while (text[size]) size++;
-        uint8_t id = ss_process_current_console();
-        uint32_t old_scroll = mux.windows[id].scroll_count;
-        int wrapped = ss_mux_write(&mux, id, (const uint8_t*)text, size);
-        if (id == mux.active) {
-            if (wrapped || mux.windows[id].scroll_count != old_scroll) redraw();
-            else _iocs_b_print(text);
-        }
     }
+    if (update_mux_for_output((const uint8_t*)text, size)) _iocs_b_print(text);
     ss_iocs_unlock();
 }
 
 void ss_cli_console_write(const uint8_t* bytes, uint32_t length) {
     ss_iocs_lock();
-    uint8_t id = mux_enabled ? ss_process_current_console() : 0;
-    uint32_t old_scroll = mux_enabled ? mux.windows[id].scroll_count : 0;
-    int wrapped = mux_enabled ? ss_mux_write(&mux, id, bytes, length) : 0;
-    if (mux_enabled && id == mux.active &&
-        (wrapped || mux.windows[id].scroll_count != old_scroll))
-        redraw();
-    else if (!mux_enabled || id == mux.active)
-        for (uint32_t i = 0; i < length; i++)
-            (void)_iocs_b_putc(bytes[i]);
+    if (update_mux_for_output(bytes, length)) {
+        for (uint32_t i = 0; i < length; i++) (void)_iocs_b_putc(bytes[i]);
+    }
     ss_iocs_unlock();
 }
 

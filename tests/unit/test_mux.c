@@ -3,17 +3,51 @@
 #include <assert.h>
 #include <string.h>
 
+static void test_scroll_ring(unsigned rows) {
+    SSMux mux;
+    assert(ss_mux_configure(&mux, rows, 4) == 0);
+    assert(ss_mux_key_push(&mux, 'K') == 0);
+    assert(ss_mux_write(&mux, 1, (const uint8_t*)"B", 1) == 0);
+    for (unsigned n = 0; n < 3 * SS_MUX_ROWS_MAX; n++) {
+        uint8_t line[] = {(uint8_t)('A' + n % 26), '1', '2', '3'};
+        assert(ss_mux_write(&mux, 0, line, sizeof(line)) == 1);
+        unsigned visible = n + 1 < rows ? n + 1 : rows - 1;
+        for (unsigned y = 0; y < rows; y++) {
+            const uint8_t* row = ss_mux_row(&mux.windows[0], y);
+            if (y < visible) {
+                assert(row[0] == 'A' + (n + 1 - visible + y) % 26);
+                assert(!memcmp(row + 1, "123", 3));
+            } else {
+                assert(!memcmp(row, "    ", 4));
+            }
+        }
+    }
+    assert(ss_mux_row(&mux.windows[1], 0)[0] == 'B');
+    assert(ss_mux_locate(&mux, 0, 2, 0) == 0);
+    assert(ss_mux_write(&mux, 0, (const uint8_t*)"Z", 1) == 0);
+    assert(ss_mux_row(&mux.windows[0], 0)[2] == 'Z');
+    uint32_t scrolls = mux.windows[0].scroll_count;
+    assert(ss_mux_clear(&mux, 0) == 0);
+    assert(mux.windows[0].scroll_count == scrolls);
+    assert(ss_mux_key_pop(&mux, 0) == 'K');
+    for (unsigned y = 0; y < rows; y++)
+        assert(!memcmp(ss_mux_row(&mux.windows[0], y), "    ", 4));
+}
+
 int main(void) {
+    test_scroll_ring(1);
+    test_scroll_ring(SS_MUX_ROWS);
+    test_scroll_ring(SS_MUX_ROWS_MAX);
     SSMux mux;
     ss_mux_init(&mux);
     assert(ss_mux_write(&mux, 0, (const uint8_t*)"one\r\ntwo", 8) == 0);
     assert(ss_mux_write(&mux, 1, (const uint8_t*)"other", 5) == 0);
-    assert(memcmp(mux.windows[0].cells[0], "one", 3) == 0);
-    assert(memcmp(mux.windows[0].cells[1], "two", 3) == 0);
-    assert(memcmp(mux.windows[1].cells[0], "other", 5) == 0);
+    assert(memcmp(ss_mux_row(&mux.windows[0], 0), "one", 3) == 0);
+    assert(memcmp(ss_mux_row(&mux.windows[0], 1), "two", 3) == 0);
+    assert(memcmp(ss_mux_row(&mux.windows[1], 0), "other", 5) == 0);
     assert(ss_mux_locate(&mux, 1, 10, 5) == 0);
     assert(ss_mux_write(&mux, 1, (const uint8_t*)"Z", 1) == 0);
-    assert(mux.windows[1].cells[5][10] == 'Z');
+    assert(ss_mux_row(&mux.windows[1], 5)[10] == 'Z');
     assert(mux.windows[0].x == 3 && mux.windows[0].y == 1);
     assert(ss_mux_locate(&mux, 1, SS_MUX_COLUMNS, 0) == -1);
     assert(ss_mux_locate(&mux, 1, 0, SS_MUX_ROWS) == -1);
@@ -45,8 +79,8 @@ int main(void) {
         assert(ss_mux_write(&mux, 2, (const uint8_t*)"x\r\n", 3) == 0);
     assert(mux.windows[2].y == SS_MUX_ROWS - 1);
     assert(mux.windows[2].scroll_count == 1);
-    assert(mux.windows[2].cells[0][0] == 'x');
-    assert(mux.windows[2].cells[SS_MUX_ROWS - 1][0] == ' ');
+    assert(ss_mux_row(&mux.windows[2], 0)[0] == 'x');
+    assert(ss_mux_row(&mux.windows[2], SS_MUX_ROWS - 1)[0] == ' ');
     /* The console region decides the window height: a 31 kHz screen keeps
      * rows 25..30 usable and scrolls one row later. */
     assert(ss_mux_set_rows(&mux, 0) == -1);
@@ -59,8 +93,8 @@ int main(void) {
         assert(ss_mux_write(&mux, 2, (const uint8_t*)"y\r\n", 3) == 0);
     assert(mux.windows[2].y == SS_MUX_ROWS_MAX - 1u);
     assert(mux.windows[2].scroll_count == 1);
-    assert(mux.windows[2].cells[0][0] == 'y');
-    assert(mux.windows[2].cells[SS_MUX_ROWS_MAX - 1u][0] == ' ');
+    assert(ss_mux_row(&mux.windows[2], 0)[0] == 'y');
+    assert(ss_mux_row(&mux.windows[2], SS_MUX_ROWS_MAX - 1u)[0] == ' ');
     /* UI-01: B_CONSOL region decoding. d2.hw = columns-1, d2.w = rows-1,
      * d1.l = display start offset (X/8+Y*128). The standard 80x25 region. */
     SSMuxRegion region;
@@ -91,16 +125,16 @@ int main(void) {
     line[40] = 'Z';
     assert(ss_mux_clear(&mux, 1) == 0); /* set_columns cleared window 1 */
     assert(ss_mux_write(&mux, 1, line, sizeof(line)) == 1);
-    assert(mux.windows[1].cells[0][0] == 'W');
-    assert(mux.windows[1].cells[0][39] == 'W');
-    assert(mux.windows[1].cells[1][0] == 'Z' && mux.windows[1].x == 1);
+    assert(ss_mux_row(&mux.windows[1], 0)[0] == 'W');
+    assert(ss_mux_row(&mux.windows[1], 0)[39] == 'W');
+    assert(ss_mux_row(&mux.windows[1], 1)[0] == 'Z' && mux.windows[1].x == 1);
     assert(ss_mux_write(&mux, 1, (const uint8_t*)"\b", 1) == 0);
     assert(mux.windows[1].x == 0 && mux.windows[1].y == 1);
     assert(ss_mux_write(&mux, 1, (const uint8_t*)"\b", 1) == 1);
     assert(mux.windows[1].x == 39 && mux.windows[1].y == 0);
     assert(ss_mux_write(&mux, 1, (const uint8_t*)"B", 1) == 1);
-    assert(mux.windows[1].cells[0][39] == 'B');
-    assert(mux.windows[1].cells[1][0] == 'Z');
+    assert(ss_mux_row(&mux.windows[1], 0)[39] == 'B');
+    assert(ss_mux_row(&mux.windows[1], 1)[0] == 'Z');
     assert(mux.windows[1].x == 0 && mux.windows[1].y == 1);
     assert(ss_mux_locate(&mux, 1, 0, 0) == 0);
     assert(ss_mux_write(&mux, 1, (const uint8_t*)"\b", 1) == 0);

@@ -60,12 +60,13 @@ They exercise partition/BPB validation, 512-byte SCSI blocks combined into
 tests also cover replacement, incremental writes, both FAT byte orders,
 1024-byte physical blocks, and write-error fencing. These fixtures do not
 establish compatibility with a real Human68k HDD or XEiJ IOCS.
-The FAT16 storage integrity test covers 512- and 1024-byte sectors, 2 GiB sparse
-images with external FAT tools, incremental reads/writes, abort and replacement,
-rejection of unequal FAT copies and read errors at mount, and fencing later
-writes after an injected failure that may already have modified a FAT copy. It
-does not model power loss or establish a recovery guarantee.
-It also tests the production shell parser: attached/spaced trailing `&`,
+The FAT16 storage integrity test checks incremental reads/writes, abort
+and replacement, FAT sector transitions, write-error fencing and a failed
+link followed by rollback. Human68k reserves FAT2. The fixture verifies
+that a different FAT2 does not prevent mounting and stays untouched.
+These checks do not model power loss or establish a recovery guarantee.
+
+The native suite also tests the production shell parser: attached/spaced trailing `&`,
 whitespace, foreground commands, token limits, and rejection of internal or
 repeated `&` before dispatch. Native integration tests exercise background
 builtin dispatch with the production process/scheduler/arena code: copied
@@ -642,3 +643,28 @@ C6 and C1 passed live against the fixed `ssos9.x` SHA-256
 `3723528ba57ad2d7965fee558bc6815b55a3acbfeda929627b1602c86980928b`.
 The MPX68K H2 runner remains unexecuted against a live emulator;
 physical hardware was not tested.
+
+
+## ホストでの処理別計測
+
+`make -C tests bench-core` で `tests/bench_core.c` を `cc -O2` でビルドして実行する。
+時間はホストの CPU 時間（`clock()`）。`make verify` では時間に閾値を設けず、
+`test_storage_integrity.c` で I/O 回数の上限とデータの一致を検査する。
+
+2026-12-19 に arm64 Mac、Apple clang 21.0.0 で、同じ計測コードを
+変更前（`7e4afc5`）と変更後に適用した。実行順を交互に入れ替え、各 11 回の中央値を比較した。
+
+| 処理 | 変更前 | 変更後 |
+| --- | ---: | ---: |
+| 新規作成の読み出し | 418 回 | 8 回 |
+| 全体読込の読み出し | 416 回 | 146 回 |
+| 置換の読み出し | 836 回 | 12 回 |
+| mux 31 行で `abc\r\n` を 100 万回出力 | 23.970 ms | 4.826 ms |
+| ローダーの CRC32 を 70,000 byte × 512 回計算 | 229.479 ms | 124.789 ms |
+
+I/O は合成 Human68k ディスク上の `TEST/BIG.BIN`（70,000 byte）をストレージ層から直接操作し、
+512 byte の物理ブロック単位でコールバックを数える。クラスタは 1024 byte で、対象の FAT エントリは
+同一セクタ内に収まる。書き込みは新規 414 回、置換 552 回で両版とも同じ。
+アプリの 1 回の syscall 上限は引き続き 65,536 byte。
+mux の計測は仮想画面の更新のみ。IOCS の再描画、実ディスク、MC68000 実機の時間や
+エミュレータ受入試験の所要時間は含まない。

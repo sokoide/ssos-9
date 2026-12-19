@@ -1,4 +1,5 @@
 #include "image.h"
+#include "../../include/ssos9/s9m_crc.h"
 
 #include <stddef.h>
 
@@ -47,16 +48,8 @@ static int valid_name_char(uint8_t c) {
 }
 
 uint32_t ss_module_image_crc32(const uint8_t* image, uint32_t size) {
-    if (image == NULL || size < SS_MODULE_IMAGE_HEADER_SIZE)
-        return 0;
-    uint32_t crc = 0xffffffffu;
-    for (uint32_t i = 0; i < size; i++) {
-        uint8_t value = (i >= 0x34 && i < 0x38) ? 0 : image[i];
-        crc ^= value;
-        for (uint8_t bit = 0; bit < 8; bit++)
-            crc = (crc >> 1) ^ ((crc & 1u) ? 0xedb88320u : 0);
-    }
-    return crc ^ 0xffffffffu;
+    if (size < SS_MODULE_IMAGE_HEADER_SIZE) return 0;
+    return ss_s9m_crc32(image, size);
 }
 
 static int validate_fixups(const uint8_t* image, uint32_t fixup_offset,
@@ -126,7 +119,7 @@ int16_t ss_module_image_validate(const uint8_t* image, uint32_t size,
     uint32_t got_size = read_be32(image + 0x3c);
     uint32_t fixup_offset = read_be32(image + 0x40);
     uint32_t fixup_count = read_be32(image + 0x44);
-    uint32_t crc = read_be32(image + 0x34);
+    uint32_t crc = read_be32(image + SS_S9M_CRC_OFFSET);
 
     if (flags != (SS_MODULE_FLAG_PIC | SS_MODULE_FLAG_REENTRANT) ||
         image_size != size || read_be16(image + 0x32) != 0 ||

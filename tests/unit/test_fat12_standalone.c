@@ -80,7 +80,48 @@ static int read_image(void* context, uint32_t n, uint8_t* out) {
            fread(out, 1, 1024, file) != 1024 ? -1 : 0;
 }
 
+/* FAT12 cluster 341 starts at byte 511, in the high nibble. */
+static int read_split(void* context, uint32_t n, uint8_t* out) {
+    if (n == 2 && *(int*)context) return -1;
+    memset(out, 0, 512);
+    if (n == 1) out[511] = 0x6a;
+    if (n == 2) {
+        out[0] = 0x15; /* 341 -> 342 */
+        out[1] = 0xff;
+        out[2] = 0x0f; /* 342 -> EOC */
+    }
+    if (n == 3) {
+        memcpy(out, "SPLIT   BIN", 11);
+        out[26] = 0x55;
+        out[27] = 1;
+        out[29] = 4;
+    }
+    if (n == 343 || n == 344) memset(out, n - 342, 512);
+    return 0;
+}
+
+static void test_split_entry(void) {
+    int fail = 0;
+    SSFat12 v = {.read_sector = read_split, .context = &fail,
+                 .total_sectors = 400, .fat_start = 1, .fat_sectors = 2,
+                 .root_start = 3, .root_entries = 16, .data_start = 4,
+                 .cluster_count = 396, .sector_size = 512,
+                 .sectors_per_cluster = 1, .fat_bits = 12};
+    SSFat12File file;
+    uint8_t out[1024];
+    assert(ss_fat12_open(&v, "split.bin", &file) == 0);
+    fail = 1;
+    assert(ss_fat12_read(&file, out, sizeof(out)) == -1);
+    assert(file.offset == 0 && file.cursor_cluster == 341);
+    fail = 0;
+    assert(ss_fat12_read(&file, out, sizeof(out)) == sizeof(out));
+    for (unsigned i = 0; i < sizeof(out); i++) assert(out[i] == 1 + i / 512);
+    v.fat_sectors = 1;
+    assert(ss_fat12_open(&v, "split.bin", &file) == -1);
+}
+
 int main(int argc, char** argv) {
+    test_split_entry();
     uint8_t scsi_buffer[1024] __attribute__((aligned(4)));
     SSScsiDevice scsi = {fake_scsi_read, fake_scsi_write, 100000, 2048, 50000, 512, 3};
     assert(ss_scsi_read_sector(&scsi, 7, scsi_buffer) == 0);

@@ -25,6 +25,14 @@ test-native:
 
 FAT_STORAGE = ../ssos/os/fs/fat12.c ../ssos/os/fs/fat16_write.c ../ssos/os/fs/storage.c ../ssos/os/fs/scsi.c ../ssos/os/fs/scsi_volume.c ../ssos/os/fs/human68k_volume.c
 
+# Host CPU time and synthetic disk I/O counts, separate from acceptance runs.
+.PHONY: bench-core
+bench-core:
+	@mkdir -p build
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror bench_core.c $(FAT_STORAGE) \
+		../ssos/os/app/mux.c ../ssos/os/module/image.c -o build/bench-core
+	./build/bench-core
+
 # Every storage test mounts through the production attach path on the
 # Human68k-format fixture in framework/human68k_disk.h.
 test-fat12:

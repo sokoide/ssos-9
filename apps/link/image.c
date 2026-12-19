@@ -4,6 +4,7 @@
  * out with a single ss9_file_store. */
 
 #include "link.h"
+#include "../../ssos/include/ssos9/s9m_crc.h"
 
 void lk_image_init(LinkImage* image) {
     uint32_t i;
@@ -56,34 +57,6 @@ LinkStatus lk_image_plan(LinkImage* image, const LinkLayout* layout,
     return LINK_OK;
 }
 
-/* IEEE CRC32 (reflected polynomial 0xEDB88320, init/final XOR
- * 0xFFFFFFFF), two 4-bit table steps per byte. The 16-entry table is
- * built on the stack per call: the S9M1 code-only profile has no static
- * writable data, and a 1 KB byte-index table would eat a third of the
- * 32768-byte .text budget as rodata. The result is bit-identical to the
- * bit-serial version (same polynomial per step) and matches zlib
- * crc32. */
-static uint32_t crc32_add(uint32_t crc, const uint8_t* data, uint32_t length) {
-    uint32_t table[16];
-    uint32_t i;
-    uint32_t n;
-    for (n = 0; n < 16; n++) {
-        uint32_t value = n;
-        int bit;
-        for (bit = 0; bit < 4; bit++) {
-            uint32_t mask = 0u - (value & 1u);
-            value = (value >> 1) ^ (0xEDB88320u & mask);
-        }
-        table[n] = value;
-    }
-    for (i = 0; i < length; i++) {
-        crc ^= data[i];
-        crc = (crc >> 4) ^ table[crc & 0xFu];
-        crc = (crc >> 4) ^ table[crc & 0xFu];
-    }
-    return crc;
-}
-
 static void put16(uint8_t* at, uint32_t value) {
     at[0] = (uint8_t)(value >> 8);
     at[1] = (uint8_t)value;
@@ -98,7 +71,6 @@ static void put32(uint8_t* at, uint32_t value) {
 
 LinkStatus lk_image_finish(LinkImage* image, const char* name,
                            uint32_t name_len) {
-    uint32_t crc;
     uint32_t i;
     /* Zero the code padding and the dummy GOT padding below data_size. */
     for (i = image->text_size; i < image->code_size; i++)
@@ -128,7 +100,6 @@ LinkStatus lk_image_finish(LinkImage* image, const char* name,
     put32(image->bytes + 0x2c, image->name_offset);
     put16(image->bytes + 0x30, (uint16_t)image->name_size);
     put16(image->bytes + 0x32, 0); /* reserved */
-    put32(image->bytes + 0x34, 0); /* CRC field is zero during the pass */
     put32(image->bytes + 0x38, 0); /* dummy GOT: offset 0 */
     put32(image->bytes + 0x3c, 4); /* dummy GOT: size 4 */
     put32(image->bytes + 0x40, image->fixup_offset);
@@ -136,8 +107,8 @@ LinkStatus lk_image_finish(LinkImage* image, const char* name,
     put32(image->bytes + 0x48, 0);
     put32(image->bytes + 0x4c, 0);
 
-    crc = crc32_add(0xFFFFFFFFu, image->bytes, image->image_size);
-    put32(image->bytes + 0x34, crc ^ 0xFFFFFFFFu);
+    put32(image->bytes + SS_S9M_CRC_OFFSET,
+          ss_s9m_crc32(image->bytes, image->image_size));
     return LINK_OK;
 }
 

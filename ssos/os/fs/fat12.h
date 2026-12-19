@@ -44,12 +44,11 @@ int ss_fat12_open(SSFat12* volume, const char* name, SSFat12File* file);
 int32_t ss_fat12_read(void* context, uint8_t* out, uint32_t size);
 
 /* Sector scratch buffers shared by every FAT routine. Callers serialize all
- * access to a volume (storage.h), so two buffers are enough: FAT sectors use
+ * access across volumes (IOCS lock), so two buffers are enough: FAT sectors use
  * one, directory and file data sectors the other. A caller that keeps a data
  * sector live only nests FAT access inside it, never another data read.
  * They replace a 1 KiB stack frame in each routine, so kernel stack use no
  * longer depends on the sector size. */
-uint8_t* ss_fat_fat_scratch(void);
 uint8_t* ss_fat_data_scratch(void);
 
 /* Resolve an ASCII 8.3 path; location denotes a matching or free entry. */
@@ -65,7 +64,7 @@ typedef struct {
 } SSFatLocation;
 int ss_fat_locate(SSFat12* volume, const char* path, SSFatLocation* location);
 
-/* Create a new root-directory 8.3 file, or replace an existing regular file
+/* Create a new Human68k 8.3 file, or replace an existing regular file
  * with a newly allocated chain. The old chain is released only after the new
  * directory entry is written. The caller serializes all access to the
  * volume. A failed metadata write may leave allocated clusters: the device
@@ -78,7 +77,6 @@ int ss_fat16_replace(SSFat12* volume, SSFatWriteSector write_sector,
 /* Private, unpublished replacement chain. Access must be serialized and the
  * volume must not be changed by other writers until commit or abort. */
 typedef struct {
-    uint32_t slot;
     uint32_t size;
     uint16_t first;
     uint16_t last;

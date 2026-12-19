@@ -2,37 +2,40 @@
 
 #include <stddef.h>
 
-static void clear_windows(SSMux* mux) {
+static void clear_row(uint8_t* row) {
+    for (unsigned x = 0; x < SS_MUX_COLUMNS; x++) row[x] = ' ';
+}
+
+static void clear_screen(SSMuxWindow* window) {
+    window->x = window->y = window->top = 0;
+    for (unsigned y = 0; y < SS_MUX_ROWS_MAX; y++) clear_row(window->cells[y]);
+}
+
+int ss_mux_configure(SSMux* mux, uint8_t rows, uint8_t columns) {
+    if (!mux || !rows || rows > SS_MUX_ROWS_MAX ||
+        !columns || columns > SS_MUX_COLUMNS) return -1;
+    mux->rows = rows;
+    mux->columns = columns;
     mux->active = 0;
     for (unsigned n = 0; n < SS_MUX_WINDOWS; n++) {
         SSMuxWindow* window = &mux->windows[n];
-        window->x = window->y = window->key_head = window->key_count = 0;
+        clear_screen(window);
+        window->key_head = window->key_count = 0;
         window->scroll_count = 0;
-        for (unsigned y = 0; y < SS_MUX_ROWS_MAX; y++)
-            for (unsigned x = 0; x < SS_MUX_COLUMNS; x++)
-                window->cells[y][x] = ' ';
     }
+    return 0;
 }
 
 void ss_mux_init(SSMux* mux) {
-    if (!mux) return;
-    mux->rows = SS_MUX_ROWS;
-    mux->columns = SS_MUX_COLUMNS;
-    clear_windows(mux);
+    (void)ss_mux_configure(mux, SS_MUX_ROWS, SS_MUX_COLUMNS);
 }
 
 int ss_mux_set_rows(SSMux* mux, uint8_t rows) {
-    if (!mux || !rows || rows > SS_MUX_ROWS_MAX) return -1;
-    mux->rows = rows;
-    clear_windows(mux);
-    return 0;
+    return mux ? ss_mux_configure(mux, rows, mux->columns) : -1;
 }
 
 int ss_mux_set_columns(SSMux* mux, uint8_t columns) {
-    if (!mux || !columns || columns > SS_MUX_COLUMNS) return -1;
-    mux->columns = columns;
-    clear_windows(mux);
-    return 0;
+    return mux ? ss_mux_configure(mux, mux->rows, columns) : -1;
 }
 
 int ss_mux_region_decode(uint32_t start_offset, uint32_t d2, SSMuxRegion* out) {
@@ -58,11 +61,7 @@ int ss_mux_select(SSMux* mux, uint8_t window) {
 
 int ss_mux_clear(SSMux* mux, uint8_t window_id) {
     if (!mux || window_id >= SS_MUX_WINDOWS) return -1;
-    SSMuxWindow* window = &mux->windows[window_id];
-    for (unsigned y = 0; y < SS_MUX_ROWS_MAX; y++)
-        for (unsigned x = 0; x < SS_MUX_COLUMNS; x++)
-            window->cells[y][x] = ' ';
-    window->x = window->y = 0;
+    clear_screen(&mux->windows[window_id]);
     return 0;
 }
 
@@ -78,12 +77,9 @@ int ss_mux_locate(SSMux* mux, uint8_t window_id, uint8_t x, uint8_t y) {
 static void newline(SSMuxWindow* window, uint8_t rows) {
     if (++window->y < rows) return;
     window->scroll_count++;
-    for (unsigned y = 1; y < rows; y++)
-        for (unsigned x = 0; x < SS_MUX_COLUMNS; x++)
-            window->cells[y - 1][x] = window->cells[y][x];
-    for (unsigned x = 0; x < SS_MUX_COLUMNS; x++)
-        window->cells[rows - 1][x] = ' ';
+    window->top = (uint8_t)ss_mux_row_index(window, 1);
     window->y = rows - 1;
+    clear_row(window->cells[ss_mux_row_index(window, window->y)]);
 }
 
 int ss_mux_write(SSMux* mux, uint8_t window_id, const uint8_t* data,
@@ -103,7 +99,8 @@ int ss_mux_write(SSMux* mux, uint8_t window_id, const uint8_t* data,
                 wrapped = 1;
             }
         } else if (c >= 32 && c != 127) {
-            window->cells[window->y][window->x++] = c;
+            unsigned row = ss_mux_row_index(window, window->y);
+            window->cells[row][window->x++] = c;
             if (window->x == mux->columns) {
                 window->x = 0;
                 newline(window, mux->rows);

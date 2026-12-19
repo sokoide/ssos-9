@@ -46,6 +46,95 @@ static uint32_t fill_volume(uint8_t* saved_fat) {
     return free_cluster;
 }
 
+/* All 69 clusters fit in one FAT sector. Count physical block callbacks,
+ * including both directory levels and the final directory update. */
+static void test_fat_io(void) {
+    static uint8_t store[HD_STORE_BYTES(STORE_SECTORS)];
+    static uint8_t data[70000], copy[sizeof(data)];
+    SSScsiVolume volume = {0};
+    hd_format(store, STORE_SECTORS, 0);
+    assert(hd_mount(&volume, 3, 0, 0) == 0);
+    SSStorage* s = &volume.storage;
+    const unsigned blocks = HD_SECTOR / HD_BLOCK_BYTES;
+    const unsigned clusters = (sizeof(data) + HD_SECTOR - 1) / HD_SECTOR;
+    for (int replace = 0; replace <= 1; replace++) {
+        for (unsigned i = 0; i < sizeof(data); i++)
+            data[i] = (uint8_t)(i * 17u + replace);
+        hd_disk.reads = hd_disk.writes = 0;
+        assert(ss_storage_store(s, "TEST/BIG.BIN", data, sizeof(data), replace) == 0);
+        /* Create: two path reads, allocation, directory reread. Replace
+         * additionally validates and frees the old chain. Writes stay
+         * synchronous: data, EOC, links, directory, then old FAT entries. */
+        assert(hd_disk.reads <= (replace ? 6u : 4u) * blocks);
+        assert(hd_disk.writes == (replace ? 4u : 3u) * clusters * blocks);
+        hd_disk.reads = 0;
+        assert(ss_storage_read(s, "TEST/BIG.BIN", copy, sizeof(copy)) == sizeof(copy));
+        assert(!memcmp(data, copy, sizeof(data)));
+        assert(hd_disk.reads <= (clusters + 4u) * blocks);
+    }
+    /* A new operation must reread FAT1, even after a successful lookup. */
+    hd_disk.fail_block = (int32_t)block_of(HD_FAT_START);
+    hd_disk.fail_reads = 1;
+    assert(ss_storage_read(s, "TEST/BIG.BIN", copy, sizeof(copy)) == -1);
+    assert(ss_storage_store(s, "TEST/BIG.BIN", data, sizeof(data), 1) == -1);
+    assert(s->write_failed);
+}
+
+/* Force 511 -> 512, so allocating, linking and freeing alternate FAT sectors. */
+static void test_fat_sector_change(void) {
+    enum { sectors = HD_DATA_START + 512 };
+    static uint8_t store[HD_STORE_BYTES(sectors)];
+    uint8_t data[HD_SECTOR + 1], copy[sizeof(data)];
+    SSScsiVolume volume = {0};
+    hd_format(store, sectors, 0);
+    assert(hd_mount(&volume, 3, 0, 0) == 0);
+    for (unsigned i = 3; i < 511; i++) hd_put16(hd_fat_entry(i), 0xffff);
+    memset(data, 'A', sizeof(data));
+    data[HD_SECTOR] = 'B';
+    SSStorage* s = &volume.storage;
+    assert(ss_storage_store(s, "EDGE", data, sizeof(data), 0) == 0);
+    assert(!memcmp(hd_fat_entry(511), "\x02\x00", 2));
+    assert(!memcmp(hd_fat_entry(512), "\xff\xff", 2));
+    assert(ss_storage_read(s, "EDGE", copy, sizeof(copy)) == sizeof(copy));
+    assert(!memcmp(data, copy, sizeof(data)));
+    for (unsigned i = 1; i < HD_SECTOR; i++) assert(hd_cluster(512)[i] == 0);
+    assert(ss_storage_store(s, "EDGE", NULL, 0, 1) == 0);
+    assert(!memcmp(hd_fat_entry(511), "\0\0", 2));
+    assert(!memcmp(hd_fat_entry(512), "\0\0", 2));
+}
+
+/* Fail the link from cluster 3 to 4 once, before it reaches disk. The
+ * rollback of cluster 4 must reload FAT1, or it will publish the failed
+ * link from the modified scratch sector along with the rollback. */
+static SSFatWriteSector original_write;
+static int link_failed;
+
+static int fail_link(void* context, uint32_t sector, const uint8_t* in) {
+    if (!link_failed && sector == HD_FAT_START - HD_PARTITION_START &&
+        in[6] == 0 && in[7] == 4) {
+        link_failed = 1;
+        return -1;
+    }
+    return original_write(context, sector, in);
+}
+
+static void test_link_failure(void) {
+    static uint8_t store[HD_STORE_BYTES(HD_STORE_MIN + 2)];
+    uint8_t data[HD_SECTOR + 1] = {0};
+    SSScsiVolume volume = {0};
+    hd_format(store, HD_STORE_MIN + 2, 0);
+    assert(hd_mount(&volume, 3, 0, 0) == 0);
+    SSStorage* s = &volume.storage;
+    original_write = s->write_sector;
+    s->write_sector = fail_link;
+    SSFat16Writer writer;
+    assert(ss_storage_writer_begin(s, "FAIL", 0, &writer) == 0);
+    assert(ss_storage_writer_write(s, &writer, data, sizeof(data)) == -1);
+    assert(link_failed && s->write_failed && !s->writer);
+    assert(!memcmp(hd_fat_entry(3), "\xff\xff", 2));
+    assert(!memcmp(hd_fat_entry(4), "\0\0", 2));
+}
+
 static void exercise(int stream_failure) {
     static uint8_t store[HD_STORE_BYTES(STORE_SECTORS)];
     uint8_t* saved_fat = malloc(HD_FAT_SECTORS * HD_SECTOR);
@@ -182,6 +271,9 @@ static void exercise(int stream_failure) {
 }
 
 int main(void) {
+    test_fat_io();
+    test_fat_sector_change();
+    test_link_failure();
     for (int mode = 0; mode < 4; mode++) exercise(mode);
     puts("storage integrity tests passed");
     return 0;

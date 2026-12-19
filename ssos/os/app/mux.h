@@ -14,7 +14,18 @@ typedef struct {
     uint16_t keys[SS_MUX_KEY_CAPACITY];
     uint32_t scroll_count;
     uint8_t x, y, key_head, key_count;
+    uint8_t top; /* physical row of logical row zero */
 } SSMuxWindow;
+
+/* Visible rows form a ring. The caller supplies a valid logical row. */
+static inline unsigned ss_mux_row_index(const SSMuxWindow* window, unsigned y) {
+    unsigned row = window->top + y;
+    return row < SS_MUX_ROWS_MAX ? row : row - SS_MUX_ROWS_MAX;
+}
+
+static inline const uint8_t* ss_mux_row(const SSMuxWindow* window, unsigned y) {
+    return window->cells[ss_mux_row_index(window, y)];
+}
 
 typedef struct {
     SSMuxWindow windows[SS_MUX_WINDOWS];
@@ -33,6 +44,7 @@ typedef struct {
 
 /* Callers serialize access and perform physical display and keyboard I/O. */
 void ss_mux_init(SSMux* mux);
+int ss_mux_configure(SSMux* mux, uint8_t rows, uint8_t columns);
 /* Change the window height to match the IOCS console region. Clears every
  * window, so call it before any output (at enable time). */
 int ss_mux_set_rows(SSMux* mux, uint8_t rows);

@@ -11,6 +11,7 @@
  */
 
 #include "link.h"
+#include "../../ssos/include/ssos9/s9m_crc.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -324,6 +325,18 @@ static uint32_t crc32_reference(uint32_t crc, const uint8_t* data,
     return crc;
 }
 
+static void test_crc(void) {
+    const uint8_t digits[] = "123456789";
+    CHECK((ss_crc32_update(UINT32_MAX, digits, 9) ^ UINT32_MAX) == 0xcbf43926u);
+    uint8_t bytes[513];
+    for (unsigned i = 0; i < sizeof(bytes); i++) bytes[i] = (uint8_t)i;
+    memset(bytes + 0x34, 0, 4);
+    uint32_t expected = crc32_reference(UINT32_MAX, bytes, sizeof(bytes)) ^ UINT32_MAX;
+    memset(bytes + 0x34, 0xa5, 4);
+    CHECK(ss_s9m_crc32(bytes, sizeof(bytes)) == expected);
+    for (unsigned i = 0x34; i < 0x38; i++) CHECK(bytes[i] == 0xa5);
+}
+
 static uint32_t image_crc_field(const LinkImage* img) {
     return ((uint32_t)img->bytes[0x34] << 24) |
            ((uint32_t)img->bytes[0x35] << 16) |
@@ -399,6 +412,7 @@ static void test_plan_bounds(void) {
 int main(void) {
     test_crafted_headers();
     test_cumulative_limits();
+    test_crc();
     test_boundary_link();
     test_plan_bounds();
     printf("link wrap tests: %d checks, %d failures\n", checks, failures);

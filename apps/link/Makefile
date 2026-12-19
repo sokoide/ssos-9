@@ -7,6 +7,7 @@ CFLAGS = -m68000 -msoft-float -Os -ffreestanding -fno-builtin -fno-common \
 HOSTCFLAGS = -O2 -Wall -I.
 
 CORE = readobj.c layout.c fold.c image.c
+CRC_HEADER = ../../ssos/include/ssos9/s9m_crc.h
 
 .PHONY: all host clean
 all: build/ld.s9m build/ld.xdf
@@ -18,6 +19,8 @@ build:
 
 build/start.o: ../../examples/hello/start.s | build
 	$(CC) -m68000 -c $< -o $@
+
+build/image.o: $(CRC_HEADER)
 
 build/%.o: %.c link.h ../../ssos/include/ssos9/user.h ../../ssos/include/ssos9/syscall.h Makefile | build
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -42,7 +45,7 @@ build/ld.xdf: build/ld.s9m ../../tools/mkfat12xdf.py
 
 # Host driver for manual verification (stdio I/O; no support.c — the
 # host toolchain provides memcpy and native division).
-build/link-host: host_main.c $(CORE) link.h | build
+build/link-host: host_main.c $(CORE) link.h $(CRC_HEADER) | build
 	$(HOSTCC) $(HOSTCFLAGS) host_main.c $(CORE) -o $@
 
 clean:
